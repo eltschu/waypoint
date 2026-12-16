@@ -5,3 +5,4 @@ out/
 .impeccable/config.local.json
 .DS_Store
 Thumbs.db
+.impeccable/hook.cache.json
