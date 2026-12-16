@@ -1,34 +1,68 @@
 # Waypoint
 
-A tabbed desktop web browser for Windows, built on Electron (Chromium).
+A desktop web browser for Windows with its own look: the whole window is one field
+of colour, pages float on it as cards, and everything moves. Built on Electron (Chromium).
 
-## Run
+## Install
 
 ```powershell
 npm install
-npm start
+npm run dist
 ```
 
-## Features
+That builds `dist\Waypoint-Setup-<version>.exe`. Run it to install Waypoint for your user
+(no admin needed), with Start menu and desktop shortcuts. The installer also lists Waypoint
+under **Settings › Apps › Default apps**, so you can make it your default browser there; it
+never changes your default browser by itself.
 
-- Tabs: open, close, drag to reorder, middle-click to close, right-click menu, mute, reopen closed tabs
-- Address bar that takes URLs or searches (DuckDuckGo), with suggestions from history and bookmarks
-- Back / forward / reload / stop / home, mouse back/forward buttons
-- Bookmarks (star or Ctrl+D) and a bookmarks bar
-- History page with search and clear
-- New tab page with your bookmarks and most-visited sites
-- Find in page, zoom, print, full screen, developer tools
-- Downloads with progress and "Show in folder"
-- Permission prompts for camera, microphone, location, notifications
-- Friendly error pages, light and dark themes, tabs restored on restart
+> Windows can't open the installer tool from very long folder paths (over 260 characters).
+> If `npm run dist` fails with "could not open file", build from a shorter folder such as
+> `C:\dev\waypoint`.
+
+To run straight from the source instead: `npm start`.
+
+## What it does
+
+**Browsing**
+- Tabs you can drag, pin, mute and reopen, along the top or down the side
+- **Split view**: two tabs side by side, drag the gap to resize (`Ctrl+\`)
+- **Command palette** (`Ctrl+K`): jump to any tab, bookmark or history page, or run any action
+- **Waypoint Search**: its own results page (web results, a Wikipedia panel, your history)
+- Bookmarks, bookmarks bar, history, downloads, find in page, zoom, print, screenshots
+
+**Privacy and speed**
+- **Tracker & ad blocker**: stops pages loading well-known ad and tracking servers.
+  The shield in the address bar shows what it blocked; allow a site from there if it misbehaves
+- **Sleeping tabs**: tabs you haven't used for a while let go of their memory and wake
+  where they were (back/forward history included) when you click them
+- One window at a time; links opened from other apps arrive as tabs
+
+**Make it yours** (`Ctrl+,`)
+- 7 themes or your own colour, light / dark / match Windows
+- **Dark websites** (`Ctrl+Shift+D` or the moon button): every site goes dark. Sites with
+  their own dark design use it; the rest are darkened with photos left as they are
+- New tab backgrounds (aurora, dusk, ocean, night sky, or your own picture), clock and greeting
+- Floating or edge-to-edge pages, compact mode, animation level, the logo loading screen
+
+**Claude**
+- A floating Claude button (`Ctrl+Shift+Space`) opens claude.ai beside any page
+- Right-click selected text → Ask Claude; menu → Ask Claude about this page
+
+**Accounts & sync**
+- Sign in with an account name and passphrase to keep bookmarks, history and settings
+  the same on every computer. Data is encrypted with your passphrase (AES-256-GCM) and
+  stored in a folder that already syncs between your PCs, such as OneDrive. There is no
+  Waypoint server.
 
 ## Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
+| Ctrl+K | Command palette |
 | Ctrl+T / Ctrl+W | New tab / close tab |
 | Ctrl+Shift+T | Reopen closed tab |
 | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1…9 | Switch tabs |
+| Ctrl+\ | Split view on / off |
 | Ctrl+L, Alt+D, F6 | Focus address bar |
 | Alt+Left / Alt+Right | Back / forward |
 | Ctrl+R, F5 (Ctrl+F5 bypasses cache) | Reload |
@@ -36,17 +70,22 @@ npm start
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |
 | Ctrl+D | Bookmark page |
 | Ctrl+Shift+B | Show/hide bookmarks bar |
-| Ctrl+H | History |
+| Ctrl+Shift+D | Dark websites on / off |
+| Ctrl+Shift+S | Screenshot page |
+| Ctrl+Shift+Space | Claude |
+| Ctrl+H / Ctrl+, | History / settings |
 | F11 / F12 | Full screen / developer tools |
 
 ## Code
 
-- `src/main.js` – window, tabs, navigation, shortcuts, menus, permissions, downloads, storage
-- `src/preload.js` – bridge for the toolbar UI
-- `src/ui/` – tab strip, toolbar, bookmarks bar, find bar
-- `src/pages/` – built-in `waypoint://newtab`, `waypoint://history` and error pages
+- `src/main.js`: window, tabs, split view, sleeping tabs, navigation, shortcuts, menus, settings, storage
+- `src/blocker.js`: the tracker & ad blocker's domain list and matcher
+- `src/search.js`: Waypoint Search back end
+- `src/sync.js`: encrypted account sync
+- `src/theme.js`: theme presets and colour tokens
+- `src/ui/`: the browser chrome (tabs, toolbar, command palette, loader, Claude button)
+- `src/pages/`: built-in pages: `waypoint://newtab`, `search`, `history`, `settings`, error pages
+- `build/`: installer icon and the Default apps registration
 
-Change the search engine with `SEARCH_NAME` / `SEARCH_URL` at the top of `src/main.js`.
-
-Self-test: set `WAYPOINT_SMOKE` to an output folder and run `npm start`; it drives the browser,
-saves screenshots and `report.json` there, then exits.
+Self-test: set `WAYPOINT_SMOKE` to an output folder and run `npm start`; it drives the browser
+through every feature, saves screenshots and `report.json` there, then exits.
