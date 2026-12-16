@@ -11,6 +11,18 @@
         ],
         "createdAt": "2026-12-16T19:04:05.682Z",
         "reason": "Agent: user asked for new-tab wallpapers; aurora/night glows are those wallpapers"
+      },
+      {
+        "rule": "radial-halo",
+        "value": "*",
+        "files": [
+          "src/pages/error.html",
+          "src/pages/history.html",
+          "src/pages/search.html",
+          "src/pages/settings.html"
+        ],
+        "createdAt": "2026-12-16T19:52:18.763Z",
+        "reason": "Agent: shared pages.css holds the user-requested new-tab wallpapers (aurora/night); these pages never render them"
       }
     ]
   }
