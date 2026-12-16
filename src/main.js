@@ -11,6 +11,7 @@ const { pathToFileURL } = require('node:url');
 const { search: webSearch } = require('./search');
 const theme = require('./theme');
 const sync = require('./sync');
+const blocker = require('./blocker');
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -65,6 +66,7 @@ const DEFAULT_SETTINGS = {
   customColor: '#094EFF',
   mode: 'system', // light | dark | system
   darkWeb: false, // dark mode for every website, not just Waypoint
+  blockTrackers: true, // cancel requests to known ad and tracking servers
   wallpaper: 'field', // a key of theme.WALLPAPERS
   showShortcuts: true,
   showClock: true,
@@ -111,6 +113,7 @@ const store = {
   wallpaperFile: '', // this device's custom new-tab image (not synced)
   account: null, // { name, folder, key (encrypted with safeStorage), lastSync }
   session: null,
+  trackerAllow: [], // sites where the blocker is switched off (this device only)
 };
 const storeFile = () => path.join(app.getPath('userData'), 'waypoint-data.json');
 
@@ -125,7 +128,8 @@ function loadStore() {
     if (typeof data.settingsUpdated === 'number') store.settingsUpdated = data.settingsUpdated;
     if (typeof data.wallpaperFile === 'string') store.wallpaperFile = data.wallpaperFile;
     if (data.account && typeof data.account.name === 'string') store.account = data.account;
-    if (data.session && Array.isArray(data.session.urls)) store.session = data.session;
+    if (data.session && (Array.isArray(data.session.tabs) || Array.isArray(data.session.urls))) store.session = data.session;
+    if (Array.isArray(data.trackerAllow)) store.trackerAllow = data.trackerAllow.filter((h) => typeof h === 'string').slice(0, 500);
   } catch { /* first run, or unreadable file: start fresh */ }
 }
 const settings = () => store.settings;
@@ -285,6 +289,8 @@ function snapshot() {
       loading: t.loading,
       zoom: Math.round(t.wc.getZoomFactor() * 100),
       bookmarked: store.bookmarks.some((b) => b.url === url),
+      blocked: blockedCount(t),
+      blocker: !settings().blockTrackers ? 'off' : store.trackerAllow.includes(hostOf(t.wc.getURL())) ? 'allowed' : 'on',
     };
   }
   return {
@@ -684,7 +690,11 @@ function wireTab(t) {
       t.loaderDelay = setTimeout(updateLoader, 140); // fast pages never show it
     }
   });
-  wc.on('did-start-navigation', (details) => { if (details.isMainFrame && !details.isSameDocument) t.darkCss = null; });
+  wc.on('did-start-navigation', (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    t.darkCss = null;
+    t.blocked = null;
+  });
   wc.on('dom-ready', () => { applyDarkWeb(t).finally(ready); });
   wc.on('did-fail-load', ready);
 
@@ -859,6 +869,54 @@ async function applyDarkWeb(t) {
   const brightness = await t.wc.executeJavaScript(PAGE_BRIGHTNESS).catch(() => 1);
   if (brightness < 0.45 || t.wc.isDestroyed() || !settings().darkWeb) return; // already dark
   t.darkCss = await t.wc.insertCSS(DARK_WEB_CSS, { cssOrigin: 'user' }).catch(() => null);
+}
+
+// ---------- Tracker blocker helpers ----------
+let blockedTotal = 0;
+const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; } };
+function tabByWebContentsId(id) {
+  if (id == null) return null;
+  for (const t of tabs.values()) if (!t.wc.isDestroyed() && t.wc.id === id) return t;
+  return null;
+}
+let blockedPush = null; // blocked-count updates are batched: a page can block hundreds of requests
+function pushStateSoon() {
+  if (blockedPush) return;
+  blockedPush = setTimeout(() => { blockedPush = null; pushState(); }, 150);
+}
+const blockedCount = (t) => (t?.blocked ? [...t.blocked.values()].reduce((a, b) => a + b, 0) : 0);
+
+function showShieldMenu() {
+  const t = activeTab();
+  if (!t || !win) return;
+  const host = hostOf(t.wc.getURL());
+  const allowed = store.trackerAllow.includes(host);
+  const on = settings().blockTrackers;
+  const list = t.blocked ? [...t.blocked.entries()].sort((a, b) => b[1] - a[1]) : [];
+  const count = blockedCount(t);
+  const items = [
+    { label: !on ? 'Tracker & ad blocker is off' : allowed ? `Blocker is off for ${host}` : count ? `Blocked ${count} tracker${count === 1 ? '' : 's'} and ads on this page` : 'No trackers found on this page', enabled: false },
+    ...list.slice(0, 8).map(([d, n]) => ({ label: `   ${d}${n > 1 ? `  ×${n}` : ''}`, enabled: false })),
+    ...(list.length > 8 ? [{ label: `   and ${list.length - 8} more`, enabled: false }] : []),
+    { type: 'separator' },
+  ];
+  if (on && host) {
+    items.push(allowed
+      ? { label: `Block trackers on ${host}`, click: () => setSiteAllowed(host, false) }
+      : { label: `Allow trackers on ${host}`, sublabel: 'Use this if the site doesn’t work right', click: () => setSiteAllowed(host, true) });
+  }
+  items.push({ label: on ? 'Turn off the blocker everywhere' : 'Turn on the blocker', click: () => updateSettings({ blockTrackers: !on }) });
+  items.push({ label: `${blockedTotal.toLocaleString()} blocked since Waypoint started`, enabled: false });
+  Menu.buildFromTemplate(items).popup({ window: win });
+}
+
+function setSiteAllowed(host, allow) {
+  store.trackerAllow = store.trackerAllow.filter((h) => h !== host);
+  if (allow) store.trackerAllow.push(host);
+  saveSoon();
+  const t = activeTab();
+  if (t) reloadTab(t);
+  pushState();
 }
 
 function toggleDarkWeb() {
@@ -1329,6 +1387,7 @@ const commands = {
   claude: () => toggleClaude(),
   settings: (section) => openSettings(section),
   darkWeb: () => toggleDarkWeb(),
+  shieldMenu: () => showShieldMenu(),
   // Used by the command palette.
   setSetting: (patch) => { if (patch && typeof patch === 'object') updateSettings(patch); },
   screenshot: () => screenshot(),
@@ -1524,6 +1583,23 @@ function setupSession(ses) {
       if (checkboxChecked) permissionMemory.set(key, allowed);
       callback(allowed);
     }).catch(() => callback(false));
+  });
+
+  // Tracker & ad blocker. Never blocks a page itself or anything from the page's own site.
+  ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
+    if (details.resourceType === 'mainFrame' || !settings().blockTrackers) return callback({});
+    let host = '';
+    try { host = new URL(details.url).hostname; } catch { return callback({}); }
+    const hit = blocker.match(host);
+    if (!hit) return callback({});
+    const t = tabByWebContentsId(details.webContentsId);
+    const pageHost = t ? hostOf(t.wc.getURL()) : hostOf(details.referrer);
+    if (!t || blocker.sameSite(host, pageHost) || store.trackerAllow.includes(pageHost)) return callback({});
+    t.blocked ??= new Map();
+    t.blocked.set(hit, (t.blocked.get(hit) || 0) + 1);
+    blockedTotal += 1;
+    if (t.id === activeId) pushStateSoon();
+    callback({ cancel: true });
   });
 
   ses.on('will-download', (_e, item) => {
@@ -1733,6 +1809,14 @@ async function runSmokeTest(outDir) {
     toggleDarkWeb();
     await wait(500);
     report.darkWeb.off = { css: !!activeTab().darkCss, filter: await pageBg(), source: nativeTheme.themeSource };
+    closeTab(activeId);
+
+    // Tracker blocker: a page that pulls in two well-known trackers gets both cancelled.
+    const trackerPage = path.join(outDir, 'trackers.html');
+    fs.writeFileSync(trackerPage, '<!doctype html><title>Tracker test</title><p>Loads two trackers.</p><script src="https://www.google-analytics.com/analytics.js"></script><img src="https://securepubads.g.doubleclick.net/pixel.gif?x=1" alt=""><script>window.loadedGA = typeof ga !== "undefined";</script>');
+    createTab(pathToFileURL(trackerPage).href);
+    await settle();
+    report.blocker = { blocked: blockedCount(activeTab()), domains: [...(activeTab().blocked?.keys() || [])], gaLoaded: await activeTab().wc.executeJavaScript('window.loadedGA') };
     closeTab(activeId);
 
     // Command palette: open, search, run an action with Enter.

@@ -656,3 +656,16 @@ body[data-motion="off"] #darkweb svg { transition: none; }
 @keyframes pal-in { from { opacity: 0; transform: translateY(-8px) scale(0.97); } }
 @keyframes fade-in { from { opacity: 0; } }
 body[data-motion="off"] #palette, body[data-motion="off"] .pal-box { animation: none; }
+
+/* ---------- Tracker blocker shield ---------- */
+.icon-btn.small.shield { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 28px; padding: 0 6px; gap: 3px; color: var(--ink-2); }
+.shield .ico { display: grid; place-items: center; }
+.shield .ico svg { width: 16px; height: 16px; }
+.shield .n { font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.shield .n:empty { display: none; }
+.shield[data-mode="on"]:has(.n:not(:empty)) { color: var(--ink); }
+.shield[data-mode="on"] .ico svg { fill: color-mix(in srgb, currentColor 18%, transparent); }
+.shield[data-mode="off"], .shield[data-mode="allowed"] { opacity: 0.7; }
+.shield.bump .ico { animation: pop 0.45s var(--spring); }
+#omnibox:focus-within .shield { color: var(--cut-ink-2); }
+#omnibox:focus-within .shield:hover:not(:disabled) { background: var(--cut-soft); }

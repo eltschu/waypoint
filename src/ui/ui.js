@@ -30,6 +30,8 @@ const ICONS = {
   mute: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>',
   download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  shield: '<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/>',
+  shieldOff: '<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="m4 4 16 16"/>',
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   palette: '<circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.3A5.7 5.7 0 0 0 22 9.7C22 5.4 17.5 2 12 2z"/>',
   layout: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
@@ -159,6 +161,7 @@ api.onEvent((name, data) => handlers[name]?.(data));
 
 function render() {
   renderDarkWeb();
+  renderShield();
   applyLook();
   renderTabs();
   renderToolbar();
@@ -762,6 +765,8 @@ function paletteActions() {
     a(`Animations: ${s.motion === 'full' ? 'make subtle' : s.motion === 'subtle' ? 'turn off' : 'turn on'}`, 'bolt', () => api.send('setSetting', { motion: s.motion === 'full' ? 'subtle' : s.motion === 'subtle' ? 'off' : 'full' }), { words: 'motion reduce' }),
     ...['light', 'dark', 'system'].filter((m) => m !== s.mode).map((m) => a(m === 'system' ? 'Waypoint colours: match Windows' : `Waypoint colours: ${m}`, m === 'dark' ? 'moon' : 'sun', () => api.send('setSetting', { mode: m }), { words: 'theme appearance mode' })),
     ...THEMES.filter(([id]) => id !== s.theme).map(([id, name]) => a(`Theme: ${name}`, 'palette', () => api.send('setSetting', { theme: id }), { words: 'colour color accent' })),
+    a(s.blockTrackers ? 'Turn off tracker blocker' : 'Turn on tracker blocker', 'shield', () => api.send('setSetting', { blockTrackers: !s.blockTrackers }), { words: 'ads adblock privacy shield' }),
+    web && a('Trackers blocked on this page', 'shield', () => api.send('shieldMenu'), { words: 'ads adblock privacy shield allow site' }),
     a('Full screen', 'layout', () => api.send('fullScreen'), { keys: 'F11' }),
     a('Account & sync', 'user', () => api.send('settings', 'account'), { words: 'sign in login' }),
     a('Clear browsing data…', 'close', () => api.send('clearData'), { words: 'delete cookies cache privacy' }),
@@ -926,3 +931,32 @@ palInput.addEventListener('keydown', (e) => {
 });
 palEl.addEventListener('mousedown', (e) => { if (e.target === palEl) { e.preventDefault(); closePalette(); } });
 palInput.addEventListener('blur', () => setTimeout(() => { if (paletteOpen && document.activeElement !== palInput) closePalette(false); }, 0));
+
+// ---------------------------------------------------------------------------
+// Tracker blocker shield (in the address bar)
+// ---------------------------------------------------------------------------
+
+const shieldEl = $('#shield');
+shieldEl.addEventListener('click', () => api.send('shieldMenu'));
+
+function renderShield() {
+  const n = state.nav || {};
+  const web = /^https?:/.test(n.url || '');
+  shieldEl.hidden = !web;
+  if (!web) return;
+  const mode = n.blocker || 'on';
+  const count = mode === 'on' ? n.blocked || 0 : 0;
+  const key = `${mode}|${count}`;
+  if (shieldEl.dataset.key === key) return;
+  const grew = mode === 'on' && Number(shieldEl.dataset.count || 0) < count;
+  shieldEl.dataset.key = key;
+  shieldEl.dataset.count = String(count);
+  shieldEl.dataset.mode = mode;
+  shieldEl.querySelector('.ico').innerHTML = icon(mode === 'on' ? 'shield' : 'shieldOff');
+  shieldEl.querySelector('.n').textContent = count ? (count > 99 ? '99+' : String(count)) : '';
+  shieldEl.title = mode === 'off' ? 'Tracker & ad blocker is off'
+    : mode === 'allowed' ? 'Trackers allowed on this site'
+    : count ? `Blocked ${count} tracker${count === 1 ? '' : 's'} and ads` : 'Tracker & ad blocker: nothing found yet';
+  shieldEl.setAttribute('aria-label', shieldEl.title);
+  if (grew) { shieldEl.classList.remove('bump'); void shieldEl.offsetWidth; shieldEl.classList.add('bump'); }
+}
