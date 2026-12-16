@@ -65,6 +65,17 @@
   </div>
 
   <div id="suggestions" role="listbox" hidden></div>
+  <div id="palette" hidden>
+    <div class="pal-box" role="dialog" aria-label="Command palette">
+      <label class="pal-input">
+        <span class="ico" data-icon="search"></span>
+        <input id="pal-input" placeholder="Jump to a tab, page or action" spellcheck="false" autocomplete="off" role="combobox" aria-controls="pal-list" aria-expanded="true">
+        <kbd>Esc</kbd>
+      </label>
+      <div id="pal-list" role="listbox"></div>
+      <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> in a new tab</span></div>
+    </div>
+  </div>
 
   <script src="ui.js"></script>
 </body>

@@ -1039,6 +1039,7 @@ function showAppMenu() {
   const t = activeTab();
   const zoom = t ? Math.round(t.wc.getZoomFactor() * 100) : 100;
   Menu.buildFromTemplate([
+    { label: 'Command palette…', accelerator: 'Ctrl+K', click: openPalette },
     { label: 'New tab', accelerator: 'Ctrl+T', click: () => createTab() },
     { label: 'Reopen closed tab', accelerator: 'Ctrl+Shift+T', enabled: closedTabs.length > 0, click: reopenClosedTab },
     { type: 'separator' },
@@ -1225,6 +1226,7 @@ function handleShortcut(input) {
     if (code === 'Digit0' || code === 'Numpad0') return run(() => zoomTab(t, 0));
     if (key === 'd' && !shift) return run(toggleBookmark);
     if (key === 'd' && shift) return run(toggleDarkWeb);
+    if (key === 'k' && !shift) return run(openPalette);
     if (key === 'b' && shift) return run(toggleBookmarksBar);
     if (key === 'h') return run(() => createTab(HISTORY_URL));
     if (key === 'p' && !shift) return run(() => t?.wc.print());
@@ -1327,7 +1329,24 @@ const commands = {
   claude: () => toggleClaude(),
   settings: (section) => openSettings(section),
   darkWeb: () => toggleDarkWeb(),
+  // Used by the command palette.
+  setSetting: (patch) => { if (patch && typeof patch === 'object') updateSettings(patch); },
+  screenshot: () => screenshot(),
+  reopenTab: () => reopenClosedTab(),
+  history: () => createTab(HISTORY_URL),
+  fullScreen: () => toggleFullScreen(),
+  devTools: () => toggleDevTools(),
+  clearData: () => clearBrowsingData(),
+  openFind: () => openFind(),
+  askClaudePage: () => { const t = activeTab(); if (t && /^https?:/.test(t.url)) setClaude(true, `Summarize this page for me: ${t.url}`); },
+  closePalette: () => activeTab()?.wc.focus(),
 };
+
+function openPalette() {
+  if (!ui) return;
+  ui.webContents.focus();
+  sendUI('palette');
+}
 
 function openSettings(section) {
   const url = SETTINGS_URL + (section ? `#${section}` : '');
@@ -1715,6 +1734,24 @@ async function runSmokeTest(outDir) {
     await wait(500);
     report.darkWeb.off = { css: !!activeTab().darkCss, filter: await pageBg(), source: nativeTheme.themeSource };
     closeTab(activeId);
+
+    // Command palette: open, search, run an action with Enter.
+    openPalette();
+    await wait(400);
+    const uiJs = (code) => ui.webContents.executeJavaScript(code);
+    await uiJs(`(() => { const i = document.querySelector('#pal-input'); i.value = 'exa'; i.dispatchEvent(new Event('input')); })()`);
+    await wait(700);
+    report.palette = { rowsExa: await uiJs(`[...document.querySelectorAll('.pal-row .pal-label')].map((r) => r.textContent)`), overlay };
+    await capture('2c-palette');
+    await uiJs(`(() => { const i = document.querySelector('#pal-input'); i.value = 'dark web'; i.dispatchEvent(new Event('input')); })()`);
+    await wait(500);
+    report.palette.firstForDark = await uiJs(`document.querySelector('.pal-row.sel .pal-label')?.textContent`);
+    await uiJs(`document.querySelector('#pal-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+    await wait(500);
+    report.palette.ranDarkWeb = settings().darkWeb;
+    report.palette.closed = await uiJs(`document.querySelector('#palette').hidden`);
+    report.palette.overlayAfter = overlay;
+    if (settings().darkWeb) toggleDarkWeb();
 
     // Settings page, themes and layouts.
     createTab(SETTINGS_URL);

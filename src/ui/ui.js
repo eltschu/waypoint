@@ -30,6 +30,12 @@ const ICONS = {
   mute: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>',
   download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  palette: '<circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2a10 10 0 1 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.3A5.7 5.7 0 0 0 22 9.7C22 5.4 17.5 2 12 2z"/>',
+  layout: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  sparkle: '<path d="M12 3c.6 4.4 2.6 6.4 7 7-4.4.6-6.4 2.6-7 7-.6-4.4-2.6-6.4-7-7 4.4-.6 6.4-2.6 7-7z"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4H6l4-4z"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   moon: '<path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
@@ -131,6 +137,7 @@ new ResizeObserver(reportInsets).observe(chromeEl);
 window.addEventListener('resize', reportInsets);
 
 const handlers = {
+  palette: () => openPalette(),
   'focus-address': () => { addr.focus(); addr.select(); },
   'open-find': openFind,
   'close-find': () => closeFind(false),
@@ -449,11 +456,13 @@ let suggestions = { primary: null, items: [] };
 let selected = -1;
 let requestToken = 0;
 let overlayOn = false;
+let paletteOpen = false;
 let selectOnMouseUp = false;
 
 const rows = () => [suggestions.primary, ...suggestions.items].filter(Boolean);
 
 function setOverlay(on) {
+  on = on || paletteOpen; // the palette keeps the chrome on top while it is open
   if (on === overlayOn) return;
   overlayOn = on;
   reportInsets();
@@ -714,3 +723,206 @@ function renderDownloads() {
     return el;
   }));
 }
+
+// ---------------------------------------------------------------------------
+// Command palette (Ctrl+K): one box for tabs, actions, bookmarks and history.
+// ---------------------------------------------------------------------------
+
+const palEl = $('#palette');
+const palInput = $('#pal-input');
+const palList = $('#pal-list');
+let palItems = [];
+let palSel = 0;
+let palToken = 0;
+
+const THEMES = [['waypoint', 'Waypoint blue'], ['midnight', 'Midnight'], ['sunset', 'Sunset'], ['mint', 'Mint'], ['grape', 'Grape'], ['rose', 'Rose'], ['graphite', 'Graphite']];
+
+function paletteActions() {
+  const s = state.settings || {};
+  const tab = state.tabs.find((t) => t.id === state.activeId);
+  const web = !!tab && /^https?:/.test(tab.url);
+  const a = (label, iconName, run, extra = {}) => ({ kind: 'action', label, icon: iconName, run, ...extra });
+  return [
+    a('New tab', 'plus', () => api.send('newTab'), { keys: 'Ctrl+T' }),
+    a(s.darkWeb ? 'Turn off dark websites' : 'Dark websites', s.darkWeb ? 'sun' : 'moon', () => api.send('darkWeb'), { keys: 'Ctrl+Shift+D', words: 'dark mode night black theme' }),
+    a(state.claudeOpen ? 'Hide Claude' : 'Ask Claude', 'sparkle', () => api.send('claude'), { keys: 'Ctrl+Shift+Space', words: 'ai chat assistant' }),
+    web && a('Ask Claude about this page', 'sparkle', () => api.send('askClaudePage'), { words: 'summarize summary ai' }),
+    a('Reopen closed tab', 'history', () => api.send('reopenTab'), { keys: 'Ctrl+Shift+T', words: 'undo restore' }),
+    tab && a(state.nav.bookmarked ? 'Remove bookmark' : 'Bookmark this page', 'star', () => api.send('toggleBookmark'), { keys: 'Ctrl+D', words: 'save favourite favorite' }),
+    tab && a(tab.pinned ? 'Unpin this tab' : 'Pin this tab', 'pin', () => api.send('togglePin', tab.id)),
+    tab && a('Close this tab', 'close', () => api.send('closeTab', tab.id), { keys: 'Ctrl+W' }),
+    tab && a('Find in page', 'search', () => api.send('openFind'), { keys: 'Ctrl+F' }),
+    tab && a('Screenshot page', 'camera', () => api.send('screenshot'), { keys: 'Ctrl+Shift+S', words: 'capture image picture' }),
+    a('History', 'history', () => api.send('history'), { keys: 'Ctrl+H' }),
+    a('Settings', 'gear', () => api.send('settings'), { keys: 'Ctrl+,', words: 'preferences options customize' }),
+    a(s.tabsPosition === 'side' ? 'Tabs along the top' : 'Tabs down the side', 'layout', () => api.send('setSetting', { tabsPosition: s.tabsPosition === 'side' ? 'top' : 'side' }), { words: 'vertical sidebar layout' }),
+    a(s.compact ? 'Roomy layout' : 'Compact layout', 'layout', () => api.send('setSetting', { compact: !s.compact }), { words: 'smaller density' }),
+    a(s.showBookmarksBar ? 'Hide bookmarks bar' : 'Show bookmarks bar', 'star', () => api.send('setSetting', { showBookmarksBar: !s.showBookmarksBar }), { keys: 'Ctrl+Shift+B' }),
+    a(s.floatingPage ? 'Edge-to-edge pages' : 'Floating pages', 'layout', () => api.send('setSetting', { floatingPage: !s.floatingPage }), { words: 'rounded card' }),
+    a(`Animations: ${s.motion === 'full' ? 'make subtle' : s.motion === 'subtle' ? 'turn off' : 'turn on'}`, 'bolt', () => api.send('setSetting', { motion: s.motion === 'full' ? 'subtle' : s.motion === 'subtle' ? 'off' : 'full' }), { words: 'motion reduce' }),
+    ...['light', 'dark', 'system'].filter((m) => m !== s.mode).map((m) => a(m === 'system' ? 'Waypoint colours: match Windows' : `Waypoint colours: ${m}`, m === 'dark' ? 'moon' : 'sun', () => api.send('setSetting', { mode: m }), { words: 'theme appearance mode' })),
+    ...THEMES.filter(([id]) => id !== s.theme).map(([id, name]) => a(`Theme: ${name}`, 'palette', () => api.send('setSetting', { theme: id }), { words: 'colour color accent' })),
+    a('Full screen', 'layout', () => api.send('fullScreen'), { keys: 'F11' }),
+    a('Account & sync', 'user', () => api.send('settings', 'account'), { words: 'sign in login' }),
+    a('Clear browsing data…', 'close', () => api.send('clearData'), { words: 'delete cookies cache privacy' }),
+    tab && a('Developer tools', 'gear', () => api.send('devTools'), { keys: 'F12', words: 'inspect console' }),
+  ].filter(Boolean);
+}
+
+/** Loose match: every typed character in order. Earlier, tighter and word-start matches score higher. */
+function fuzzy(query, text) {
+  if (!query) return 1;
+  const q = query.toLowerCase();
+  const t = text.toLowerCase();
+  const at = t.indexOf(q);
+  if (at >= 0) return 1000 - at * 4 - (t.length - q.length) * 0.1 + (at === 0 || /\W/.test(t[at - 1]) ? 200 : 0);
+  let score = 0, last = -1;
+  for (const ch of q) {
+    const i = t.indexOf(ch, last + 1);
+    if (i < 0) return 0;
+    score += i === last + 1 ? 8 : 1;
+    last = i;
+  }
+  return score;
+}
+
+function openPalette() {
+  if (paletteOpen) { palInput.select(); return; }
+  if (!sugEl.hidden) addr.blur();
+  paletteOpen = true;
+  palEl.hidden = false;
+  setOverlay(true);
+  palInput.value = '';
+  palInput.focus();
+  refreshPalette();
+}
+
+function closePalette(refocusPage = true) {
+  if (!paletteOpen) return;
+  paletteOpen = false;
+  palEl.hidden = true;
+  palList.replaceChildren();
+  setOverlay(!sugEl.hidden);
+  if (refocusPage) api.send('closePalette');
+}
+
+async function refreshPalette() {
+  const token = ++palToken;
+  const q = palInput.value.trim();
+  const groups = [];
+
+  const tabs = state.tabs
+    .map((t) => ({ kind: 'tab', label: t.title || t.url, sub: t.url.replace(/^https?:\/\/(www\.)?/i, ''), favicon: t.favicon, url: t.url, id: t.id, active: t.id === state.activeId,
+      score: Math.max(fuzzy(q, t.title || ''), fuzzy(q, t.url) * 0.9) }))
+    .filter((t) => t.score > 0)
+    .sort((a, b) => (q ? b.score - a.score : 0))
+    .slice(0, q ? 5 : 8);
+  if (tabs.length) groups.push(['Open tabs', tabs]);
+
+  const actions = paletteActions()
+    .map((x) => ({ ...x, score: Math.max(fuzzy(q, x.label), fuzzy(q, x.words || '') * 0.6) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => (q ? b.score - a.score : 0))
+    .slice(0, q ? 6 : 6);
+  if (actions.length) groups.push(['Actions', actions]);
+
+  if (q) {
+    const result = await api.suggest(q);
+    if (token !== palToken || !paletteOpen) return;
+    const open = new Set(state.tabs.map((t) => t.url));
+    const pages = (result?.items || []).filter((p) => !open.has(p.url)).slice(0, 6)
+      .map((p) => ({ kind: 'page', label: p.title || p.url, sub: p.url.replace(/^https?:\/\/(www\.)?/i, ''), favicon: p.favicon, url: p.url, bookmark: p.bookmark }));
+    if (pages.length) groups.push(['Bookmarks & history', pages]);
+    const primary = result?.primary;
+    if (primary) groups.push(['', [{ kind: 'go', label: primary.isSearch ? `Search ${state.searchName} for “${q}”` : `Go to ${primary.url}`, text: primary.isSearch ? primary.text : primary.url, isSearch: primary.isSearch }]]);
+  }
+  renderPalette(groups);
+}
+
+function renderPalette(groups) {
+  palItems = [];
+  const nodes = [];
+  for (const [title, items] of groups) {
+    if (title) {
+      const h = document.createElement('div');
+      h.className = 'pal-group';
+      h.textContent = title;
+      nodes.push(h);
+    }
+    for (const item of items) {
+      const i = palItems.length;
+      palItems.push(item);
+      const row = document.createElement('div');
+      row.className = 'pal-row';
+      row.setAttribute('role', 'option');
+      row.id = `pal-${i}`;
+      const ico = document.createElement('span');
+      ico.className = 'ico';
+      if (item.kind === 'action') ico.innerHTML = icon(item.icon);
+      else if (item.kind === 'go') ico.innerHTML = item.isSearch ? '<span class="swirl"></span>' : icon('globe');
+      else if (item.bookmark) { ico.classList.add('star'); ico.innerHTML = icon('star'); }
+      else if (item.favicon && !brokenIcons.has(item.favicon)) ico.append(siteIconEl(item.favicon, item.url));
+      else ico.innerHTML = icon(item.kind === 'tab' ? 'globe' : 'history');
+      const label = document.createElement('span');
+      label.className = 'pal-label';
+      label.append(highlight(item.label, palInput.value));
+      row.append(ico, label);
+      if (item.sub) {
+        const sub = document.createElement('span');
+        sub.className = 'pal-sub';
+        sub.textContent = item.sub;
+        row.append(sub);
+      }
+      const tail = item.keys || (item.kind === 'tab' ? (item.active ? 'This tab' : 'Switch') : '');
+      if (tail) {
+        const k = document.createElement('span');
+        k.className = 'pal-keys';
+        k.textContent = tail;
+        row.append(k);
+      }
+      row.addEventListener('mousemove', () => { if (palSel !== i) { palSel = i; markPalette(); } });
+      row.addEventListener('mousedown', (e) => { e.preventDefault(); runPaletteItem(item, e.ctrlKey || e.button === 1); });
+      nodes.push(row);
+    }
+  }
+  if (!palItems.length) {
+    const empty = document.createElement('div');
+    empty.className = 'pal-empty';
+    empty.textContent = 'Nothing matches. Press Enter to search the web.';
+    nodes.push(empty);
+  }
+  palList.replaceChildren(...nodes);
+  palSel = 0;
+  markPalette();
+}
+
+function markPalette() {
+  palList.querySelectorAll('.pal-row').forEach((row, i) => row.classList.toggle('sel', i === palSel));
+  const sel = palList.querySelector(`#pal-${palSel}`);
+  sel?.scrollIntoView({ block: 'nearest' });
+  palInput.setAttribute('aria-activedescendant', sel ? sel.id : '');
+}
+
+function runPaletteItem(item, newTab = false) {
+  closePalette(false);
+  if (item.kind === 'tab') api.send('activate', item.id);
+  else if (item.kind === 'page') api.send('openUrl', item.url, newTab ? 'foreground' : 'current');
+  else if (item.kind === 'go') api.send('navigate', item.text, newTab ? 'foreground' : 'current');
+  else item.run();
+  if (item.kind !== 'action') api.send('focusPage');
+}
+
+palInput.addEventListener('input', refreshPalette);
+palInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
+  else if (e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); if (palItems.length) { palSel = (palSel + 1) % palItems.length; markPalette(); } }
+  else if (e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey)) { e.preventDefault(); if (palItems.length) { palSel = (palSel - 1 + palItems.length) % palItems.length; markPalette(); } }
+  else if (e.key === 'Enter') {
+    e.preventDefault();
+    const item = palItems[palSel];
+    if (item) runPaletteItem(item, e.ctrlKey);
+    else if (palInput.value.trim()) { const q = palInput.value; closePalette(false); api.send('navigate', q, e.ctrlKey ? 'foreground' : 'current'); }
+  }
+});
+palEl.addEventListener('mousedown', (e) => { if (e.target === palEl) { e.preventDefault(); closePalette(); } });
+palInput.addEventListener('blur', () => setTimeout(() => { if (paletteOpen && document.activeElement !== palInput) closePalette(false); }, 0));
