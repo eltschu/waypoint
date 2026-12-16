@@ -162,6 +162,7 @@ api.onEvent((name, data) => handlers[name]?.(data));
 function render() {
   renderDarkWeb();
   renderShield();
+  renderSplit();
   applyLook();
   renderTabs();
   renderToolbar();
@@ -259,6 +260,7 @@ function renderTabs() {
     el.classList.toggle('loading', t.loading);
     el.classList.toggle('unseen', !!t.unseen);
     el.classList.toggle('pinned', !!t.pinned);
+    el.classList.toggle('in-split', (state.splitIds || []).includes(t.id));
     el.querySelector('.title').textContent = t.title;
     el.title = t.url ? `${t.title}\n${t.url}` : t.title;
 
@@ -767,6 +769,11 @@ function paletteActions() {
     ...THEMES.filter(([id]) => id !== s.theme).map(([id, name]) => a(`Theme: ${name}`, 'palette', () => api.send('setSetting', { theme: id }), { words: 'colour color accent' })),
     a(s.blockTrackers ? 'Turn off tracker blocker' : 'Turn on tracker blocker', 'shield', () => api.send('setSetting', { blockTrackers: !s.blockTrackers }), { words: 'ads adblock privacy shield' }),
     web && a('Trackers blocked on this page', 'shield', () => api.send('shieldMenu'), { words: 'ads adblock privacy shield allow site' }),
+    state.split ? a('Exit split view', 'layout', () => api.send('unsplit'), { keys: 'Ctrl+\\', words: 'side by side two pages' })
+      : a('Split view', 'layout', () => api.send('toggleSplit'), { keys: 'Ctrl+\\', words: 'side by side two pages' }),
+    state.split && a('Swap split sides', 'layout', () => api.send('swapSplit'), { words: 'side by side flip' }),
+    !state.split && a('Split view with a new tab', 'layout', () => api.send('splitNew'), { words: 'side by side two pages' }),
+    ...state.tabs.filter((x) => x.id !== state.activeId).map((x) => a(`Split view with: ${x.title || x.url}`, 'layout', () => api.send('splitWith', x.id), { words: 'side by side', hideEmpty: true })),
     a('Full screen', 'layout', () => api.send('fullScreen'), { keys: 'F11' }),
     a('Account & sync', 'user', () => api.send('settings', 'account'), { words: 'sign in login' }),
     a('Clear browsing data…', 'close', () => api.send('clearData'), { words: 'delete cookies cache privacy' }),
@@ -826,7 +833,7 @@ async function refreshPalette() {
 
   const actions = paletteActions()
     .map((x) => ({ ...x, score: Math.max(fuzzy(q, x.label), fuzzy(q, x.words || '') * 0.6) }))
-    .filter((x) => x.score > 0)
+    .filter((x) => x.score > 0 && !(x.hideEmpty && !q))
     .sort((a, b) => (q ? b.score - a.score : 0))
     .slice(0, q ? 6 : 6);
   if (actions.length) groups.push(['Actions', actions]);
@@ -960,3 +967,39 @@ function renderShield() {
   shieldEl.setAttribute('aria-label', shieldEl.title);
   if (grew) { shieldEl.classList.remove('bump'); void shieldEl.offsetWidth; shieldEl.classList.add('bump'); }
 }
+
+// ---------------------------------------------------------------------------
+// Split view: two page cards with a drag handle in the gap between them
+// ---------------------------------------------------------------------------
+
+const splitHandle = $('#split-handle');
+let splitDrag = null;
+
+function renderSplit() {
+  const sp = state.split;
+  document.body.classList.toggle('split', !!sp);
+  if (!sp) return;
+  const w = frame.clientWidth;
+  const leftW = Math.round((w - sp.gap) * sp.ratio);
+  frame.style.setProperty('--left-w', `${leftW}px`);
+  frame.style.setProperty('--split-gap', `${sp.gap}px`);
+  frame.dataset.active = sp.side;
+}
+
+splitHandle.addEventListener('pointerdown', (e) => {
+  if (!state.split) return;
+  e.preventDefault();
+  splitHandle.setPointerCapture(e.pointerId);
+  splitDrag = { left: frame.getBoundingClientRect().left, width: frame.clientWidth };
+  document.body.classList.add('splitting');
+});
+splitHandle.addEventListener('pointermove', (e) => {
+  if (!splitDrag || !state.split) return;
+  const ratio = (e.clientX - splitDrag.left - state.split.gap / 2) / (splitDrag.width - state.split.gap);
+  api.send('splitRatio', ratio);
+});
+const endSplitDrag = () => { splitDrag = null; document.body.classList.remove('splitting'); };
+splitHandle.addEventListener('pointerup', endSplitDrag);
+splitHandle.addEventListener('pointercancel', endSplitDrag);
+splitHandle.addEventListener('dblclick', () => api.send('splitRatio', 0.5));
+new ResizeObserver(() => { if (state.split) renderSplit(); }).observe(frame);

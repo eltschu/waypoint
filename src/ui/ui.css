@@ -669,3 +669,52 @@ body[data-motion="off"] #palette, body[data-motion="off"] .pal-box { animation: 
 .shield.bump .ico { animation: pop 0.45s var(--spring); }
 #omnibox:focus-within .shield { color: var(--cut-ink-2); }
 #omnibox:focus-within .shield:hover:not(:disabled) { background: var(--cut-soft); }
+
+/* ---------- Split view ---------- */
+.split-pane, #split-handle { display: none; }
+body.split #page-frame { box-shadow: none; }
+body.split .split-pane {
+  display: block;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: var(--radius);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.16), 0 14px 34px rgb(0 0 0 / 0.2);
+  transition: box-shadow 0.25s var(--ease-out);
+}
+body.split .split-pane[data-side="left"] { left: 0; width: var(--left-w); }
+body.split .split-pane[data-side="right"] { left: calc(var(--left-w) + var(--split-gap)); right: 0; }
+/* The side you're using gets a ring just outside its page. */
+body.split #page-frame[data-active="left"] .split-pane[data-side="left"],
+body.split #page-frame[data-active="right"] .split-pane[data-side="right"] {
+  box-shadow: 0 0 0 2px var(--ink), 0 14px 34px rgb(0 0 0 / 0.24);
+}
+body.split #split-handle {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--left-w);
+  width: var(--split-gap);
+  cursor: col-resize;
+  touch-action: none;
+}
+#split-handle span { width: 4px; height: 44px; border-radius: 2px; background: color-mix(in srgb, var(--ink) 45%, transparent); transition: background-color 0.15s, height 0.25s var(--spring); }
+#split-handle:hover span, body.splitting #split-handle span { background: var(--ink); height: 64px; }
+body.splitting, body.splitting * { cursor: col-resize !important; }
+body.overlay.split .split-pane { box-shadow: none; }
+
+/* Tabs in a split pair get a small side-by-side marker. */
+.tab.in-split .title::after {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 8px;
+  margin-left: 6px;
+  vertical-align: 0;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent 4px, currentColor 4px 5.5px, transparent 5.5px);
+  opacity: 0.6;
+}

@@ -192,6 +192,10 @@ let htmlFullscreen = false;
 const tabs = new Map();
 let order = [];
 let activeId = null;
+let lastActiveId = null; // the tab before this one, for Ctrl+\\ split view
+// Split view: two tabs side by side. Shown whenever one of them is the active tab.
+let split = null; // { ids: [leftId, rightId], ratio }
+const SPLIT_GAP = 10;
 let nextTabId = 1;
 const closedTabs = [];
 const permissionMemory = new Map();
@@ -303,6 +307,8 @@ function snapshot() {
     theme: themeTokens(),
     topHeight: topRowHeight(),
     claudeOpen,
+    split: splitShowing() ? { ratio: split.ratio, gap: SPLIT_GAP, side: split.ids[0] === activeId ? 'left' : 'right', ids: split.ids } : null,
+    splitIds: split ? split.ids : [],
     account: store.account ? { name: store.account.name, status: syncState.status } : null,
     tabs: order.map((id) => {
       const tab = tabs.get(id);
@@ -356,6 +362,19 @@ function claudePanelRect(r = pageRect()) {
   return { x: left ? r.x + 16 : r.x + r.width - width - 16, y: b.y - height + 2, width, height };
 }
 
+const splitShowing = () => !!split && split.ids.includes(activeId) && !htmlFullscreen;
+const splitPartner = (id) => (split && split.ids.includes(id) ? split.ids.find((x) => x !== id) : null);
+
+/** Where a tab's page goes: the whole page area, or its half of a split. */
+function tabRect(t) {
+  const r = pageRect();
+  if (!t || !splitShowing() || !split.ids.includes(t.id)) return r;
+  const leftW = Math.round((r.width - SPLIT_GAP) * split.ratio);
+  return split.ids[0] === t.id
+    ? { x: r.x, y: r.y, width: leftW, height: r.height }
+    : { x: r.x + leftW + SPLIT_GAP, y: r.y, width: Math.max(0, r.width - leftW - SPLIT_GAP), height: r.height };
+}
+
 function layout() {
   if (!win || win.isDestroyed()) return;
   const [width, height] = win.getContentSize();
@@ -364,8 +383,10 @@ function layout() {
   const r = pageRect();
   const radius = pageRadius();
   const t = activeTab();
-  if (t) { t.view.setBounds(r); setRadius(t.view, radius); }
-  if (loaderView) { loaderView.setBounds(r); setRadius(loaderView, radius); }
+  if (t) { t.view.setBounds(tabRect(t)); setRadius(t.view, radius); }
+  const partner = splitShowing() ? tabs.get(splitPartner(activeId)) : null;
+  if (partner) { partner.view.setVisible(true); partner.view.setBounds(tabRect(partner)); setRadius(partner.view, radius); }
+  if (loaderView) { loaderView.setBounds(tabRect(t)); setRadius(loaderView, radius); }
   const showClaude = settings().claudeButton && !htmlFullscreen;
   if (claudeBtn) {
     claudeBtn.setVisible(showClaude);
@@ -533,12 +554,17 @@ function createTab(url = NEWTAB_URL, { activate = true, index, adopt, pinned } =
   return tab;
 }
 
-function activateTab(id) {
+function activateTab(id, { focus = true } = {}) {
   const t = tabs.get(id);
   if (!t) return;
   const prev = activeTab();
   if (prev && prev !== t) {
-    prev.view.setVisible(false);
+    lastActiveId = prev.id;
+    // Moving between the two halves of a split keeps both on screen.
+    const stayVisible = split && split.ids.includes(prev.id) && split.ids.includes(id);
+    if (!stayVisible) prev.view.setVisible(false);
+    const oldPartner = tabs.get(splitPartner(prev.id));
+    if (oldPartner && oldPartner !== t && !split.ids.includes(id)) oldPartner.view.setVisible(false);
     if (!prev.wc.isDestroyed()) prev.wc.stopFindInPage('clearSelection');
     sendUI('close-find');
   }
@@ -547,8 +573,60 @@ function activateTab(id) {
   t.view.setVisible(true);
   layout();
   updateLoader();
-  if (isNewTab(t.url)) focusAddress();
-  else t.wc.focus();
+  if (focus) {
+    if (isNewTab(t.url)) focusAddress();
+    else t.wc.focus();
+  }
+  pushState();
+}
+
+// ---------- Split view ----------
+function splitWith(otherId) {
+  const t = activeTab();
+  const other = tabs.get(otherId);
+  if (!t || !other || other === t) return;
+  if (split) { for (const id of split.ids) if (id !== t.id && id !== otherId) tabs.get(id)?.view.setVisible(false); }
+  split = { ids: [t.id, otherId], ratio: split?.ratio || 0.5 };
+  layout();
+  restack();
+  pushState();
+}
+
+function splitWithNewTab() {
+  const t = activeTab();
+  if (!t) return;
+  const fresh = createTab(NEWTAB_URL, { activate: false, index: order.indexOf(t.id) + 1 });
+  splitWith(fresh.id);
+  activateTab(fresh.id);
+}
+
+function unsplit() {
+  if (!split) return;
+  for (const id of split.ids) if (id !== activeId) tabs.get(id)?.view.setVisible(false);
+  split = null;
+  layout();
+  pushState();
+}
+
+function toggleSplit() {
+  if (splitShowing()) return unsplit();
+  const recent = lastActiveId && tabs.has(lastActiveId) && lastActiveId !== activeId ? lastActiveId : null;
+  if (recent) splitWith(recent);
+  else splitWithNewTab();
+}
+
+function swapSplit() {
+  if (!split) return;
+  split.ids.reverse();
+  split.ratio = 1 - split.ratio;
+  layout();
+  pushState();
+}
+
+function setSplitRatio(ratio) {
+  if (!split) return;
+  split.ratio = Math.max(0.2, Math.min(0.8, Number(ratio) || 0.5));
+  layout();
   pushState();
 }
 
@@ -582,6 +660,7 @@ async function screenshot() {
   }
 }
 
+let closeTabActivate = null; // closing one half of a split moves you to the other half
 function closeTab(id) {
   const t = tabs.get(id);
   if (!t) return;
@@ -590,6 +669,13 @@ function closeTab(id) {
     closedTabs.push({ url: restorableUrl(t), index });
     if (closedTabs.length > 25) closedTabs.shift();
   }
+  if (split && split.ids.includes(id)) {
+    const partner = tabs.get(splitPartner(id));
+    split = null;
+    if (partner && activeId !== id) partner.view.setVisible(partner.id === activeId);
+    if (partner && activeId === id) { closeTabActivate = partner.id; }
+  }
+  if (lastActiveId === id) lastActiveId = null;
   order.splice(index, 1);
   tabs.delete(id);
   if (win && !win.isDestroyed()) win.contentView.removeChildView(t.view);
@@ -602,7 +688,9 @@ function closeTab(id) {
   }
   if (activeId === id) {
     activeId = null;
-    activateTab(order[Math.min(index, order.length - 1)]);
+    const next = closeTabActivate && tabs.has(closeTabActivate) ? closeTabActivate : order[Math.min(index, order.length - 1)];
+    closeTabActivate = null;
+    activateTab(next);
   } else {
     pushState();
   }
@@ -696,6 +784,7 @@ function wireTab(t) {
     t.blocked = null;
   });
   wc.on('dom-ready', () => { applyDarkWeb(t).finally(ready); });
+  wc.on('focus', () => { if (t.id !== activeId && splitShowing() && split.ids.includes(t.id)) activateTab(t.id, { focus: false }); });
   wc.on('did-fail-load', ready);
 
   wc.on('did-start-loading', () => { t.loading = true; pushState(); });
@@ -1102,6 +1191,7 @@ function showAppMenu() {
     { label: 'Reopen closed tab', accelerator: 'Ctrl+Shift+T', enabled: closedTabs.length > 0, click: reopenClosedTab },
     { type: 'separator' },
     { label: 'History', accelerator: 'Ctrl+H', click: () => createTab(HISTORY_URL) },
+    { label: 'Split view', type: 'checkbox', checked: splitShowing(), accelerator: 'Ctrl+\\', click: toggleSplit },
     { label: 'Dark websites', type: 'checkbox', checked: settings().darkWeb, accelerator: 'Ctrl+Shift+D', click: toggleDarkWeb },
     { label: 'Show bookmarks bar', type: 'checkbox', checked: settings().showBookmarksBar, accelerator: 'Ctrl+Shift+B', click: toggleBookmarksBar },
     { type: 'separator' },
@@ -1142,6 +1232,9 @@ function showTabMenu(id) {
   const i = order.indexOf(id);
   Menu.buildFromTemplate([
     { label: 'New tab to the right', click: () => createTab(NEWTAB_URL, { index: order.indexOf(id) + 1 }) },
+    split && split.ids.includes(id)
+      ? { label: 'Exit split view', click: () => { activateTab(id); unsplit(); } }
+      : { label: 'Open beside this tab (split view)', enabled: id !== activeId, click: () => splitWith(id) },
     { type: 'separator' },
     { label: 'Reload', click: () => reloadTab(t) },
     { label: t.pinned ? 'Unpin tab' : 'Pin tab', click: () => togglePin(id) },
@@ -1285,6 +1378,7 @@ function handleShortcut(input) {
     if (key === 'd' && !shift) return run(toggleBookmark);
     if (key === 'd' && shift) return run(toggleDarkWeb);
     if (key === 'k' && !shift) return run(openPalette);
+    if (code === 'Backslash' && !shift) return run(toggleSplit);
     if (key === 'b' && shift) return run(toggleBookmarksBar);
     if (key === 'h') return run(() => createTab(HISTORY_URL));
     if (key === 'p' && !shift) return run(() => t?.wc.print());
@@ -1388,6 +1482,12 @@ const commands = {
   settings: (section) => openSettings(section),
   darkWeb: () => toggleDarkWeb(),
   shieldMenu: () => showShieldMenu(),
+  splitWith: (id) => splitWith(id),
+  splitNew: () => splitWithNewTab(),
+  toggleSplit: () => toggleSplit(),
+  unsplit: () => unsplit(),
+  swapSplit: () => swapSplit(),
+  splitRatio: (r) => setSplitRatio(r),
   // Used by the command palette.
   setSetting: (patch) => { if (patch && typeof patch === 'object') updateSettings(patch); },
   screenshot: () => screenshot(),
@@ -1836,6 +1936,32 @@ async function runSmokeTest(outDir) {
     report.palette.closed = await uiJs(`document.querySelector('#palette').hidden`);
     report.palette.overlayAfter = overlay;
     if (settings().darkWeb) toggleDarkWeb();
+
+    // Split view: example.com on the left, a new tab on the right.
+    const before = activeId;
+    splitWithNewTab();
+    await settle();
+    const [L, R] = split.ids;
+    const b = (id) => ({ ...tabs.get(id).view.getBounds(), visible: tabs.get(id).view.getVisible() });
+    report.split = { showing: splitShowing(), leftIsBefore: L === before, activeRight: activeId === R, left: b(L), right: b(R), page: pageRect(),
+      uiSplit: await ui.webContents.executeJavaScript(`[document.body.classList.contains('split'), document.querySelector('#page-frame').dataset.active, document.querySelectorAll('.tab.in-split').length]`) };
+    await capture('2d-split');
+    setSplitRatio(0.65);
+    await wait(150);
+    report.split.leftAfterResize = b(L).width;
+    tabs.get(L).wc.focus();
+    await wait(300);
+    report.split.focusMovesActive = activeId === L;
+    const third = createTab(NEWTAB_URL);
+    await wait(300);
+    report.split.otherTabHidesPair = !b(L).visible && !b(R).visible && !splitShowing();
+    activateTab(R);
+    await wait(200);
+    report.split.backShowsPair = splitShowing() && b(L).visible && b(R).visible;
+    closeTab(third.id);
+    closeTab(R);
+    await wait(200);
+    report.split.closeEndsSplit = split === null && activeId === L && b(L).width === pageRect().width;
 
     // Settings page, themes and layouts.
     createTab(SETTINGS_URL);
