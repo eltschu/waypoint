@@ -34,6 +34,24 @@ const SMOKE_DIR = process.env.WAYPOINT_SMOKE || '';
 app.setName(APP_NAME);
 if (SMOKE_DIR) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'waypoint-smoke-')));
 
+// One Waypoint at a time: launching it again (say, a link clicked in another app)
+// hands the link to the window that is already open.
+const firstInstance = app.requestSingleInstanceLock();
+if (!firstInstance) app.quit();
+
+/** Web links and local pages passed on the command line, as URLs to open. */
+function linksFromArgs(argv) {
+  const out = [];
+  for (const arg of argv.slice(1)) {
+    if (typeof arg !== 'string' || arg.startsWith('-')) continue;
+    if (/^https?:\/\//i.test(arg)) out.push(arg);
+    else if (/\.(html?|xhtml|pdf|svg|png|jpe?g|gif|webp|txt)$/i.test(arg) && fs.existsSync(arg)) {
+      out.push(pathToFileURL(path.resolve(arg)).href);
+    }
+  }
+  return out;
+}
+
 protocol.registerSchemesAsPrivileged([
   { scheme: 'waypoint', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
@@ -1514,6 +1532,7 @@ function createWindow() {
   uiwc.on('context-menu', (_e, p) => showAddressMenu(p));
   uiwc.once('did-finish-load', () => {
     restoreSession();
+    for (const url of linksFromArgs(process.argv)) createTab(url);
     win.show();
     if (SMOKE_DIR) runSmokeTest(SMOKE_DIR);
   });
@@ -1562,7 +1581,16 @@ nativeTheme.on('updated', () => {
 // Smooth scrolling everywhere, like the rest of the motion in Waypoint.
 app.commandLine.appendSwitch('enable-smooth-scrolling');
 
+app.on('second-instance', (_e, argv) => {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+  for (const url of linksFromArgs(argv)) createTab(url);
+});
+
 app.whenReady().then(() => {
+  if (!firstInstance) return;
+  if (process.platform === 'win32') app.setAppUserModelId('app.waypoint.browser');
   Menu.setApplicationMenu(null);
   loadStore();
   if (SMOKE_DIR) store.settings = cleanSettings(store.settings);

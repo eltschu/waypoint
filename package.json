@@ -6,10 +6,47 @@
   "main": "src/main.js",
   "scripts": {
     "postinstall": "install-electron",
-    "start": "electron ."
+    "start": "electron .",
+    "dist": "electron-builder --win nsis",
+    "pack": "electron-builder --win dir"
   },
   "license": "MIT",
   "devDependencies": {
-    "electron": "^45.7.0"
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "author": "Waypoint",
+  "build": {
+    "appId": "app.waypoint.browser",
+    "productName": "Waypoint",
+    "copyright": "Waypoint",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!**/*.map"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png",
+      "executableName": "Waypoint"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Waypoint",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "include": "build/installer.nsh",
+      "artifactName": "Waypoint-Setup-${version}.${ext}"
+    }
   }
 }
