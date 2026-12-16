@@ -67,6 +67,7 @@ const DEFAULT_SETTINGS = {
   mode: 'system', // light | dark | system
   darkWeb: false, // dark mode for every website, not just Waypoint
   blockTrackers: true, // cancel requests to known ad and tracking servers
+  sleepTabs: '30', // minutes a background tab waits before it sleeps: off | 15 | 30 | 60
   wallpaper: 'field', // a key of theme.WALLPAPERS
   showShortcuts: true,
   showClock: true,
@@ -86,6 +87,7 @@ const SETTING_CHOICES = {
   tabsPosition: ['top', 'side'],
   motion: ['full', 'subtle', 'off'],
   claudeSide: ['right', 'left'],
+  sleepTabs: ['off', '15', '30', '60'],
   wallpaper: Object.keys(theme.WALLPAPERS),
   theme: [...Object.keys(theme.PRESETS), 'custom'],
 };
@@ -321,6 +323,7 @@ function snapshot() {
         loading: tab.loading,
         unseen: !!tab.unseen,
         pinned: !!tab.pinned,
+        sleeping: !!tab.sleeping,
         audible: alive && tab.wc.isCurrentlyAudible(),
         muted: alive && tab.wc.isAudioMuted(),
       };
@@ -568,8 +571,13 @@ function activateTab(id, { focus = true } = {}) {
     if (!prev.wc.isDestroyed()) prev.wc.stopFindInPage('clearSelection');
     sendUI('close-find');
   }
+  if (prev && prev !== t) prev.lastSeen = Date.now();
   activeId = id;
+  t.lastSeen = Date.now();
   t.unseen = false;
+  if (t.sleeping) wakeTab(t);
+  const partnerToWake = tabs.get(splitPartner(id));
+  if (partnerToWake?.sleeping) wakeTab(partnerToWake);
   t.view.setVisible(true);
   layout();
   updateLoader();
@@ -579,6 +587,73 @@ function activateTab(id, { focus = true } = {}) {
   }
   pushState();
 }
+
+// ---------- Sleeping tabs ----------
+// A tab you haven't looked at for a while lets go of its page (and the memory and CPU
+// that page uses). It keeps its title, icon and back/forward history, and wakes up
+// where it was when you click it.
+const SLEEP_URL = 'waypoint://sleep/';
+
+function canSleep(t) {
+  if (!t || t.sleeping || t.wc.isDestroyed() || t.id === activeId || t.pinned || t.loading) return false;
+  if (splitShowing() && split.ids.includes(t.id)) return false;
+  if (!/^https?:/.test(t.url) || t.wc.isCurrentlyAudible() || t.wc.isDevToolsOpened()) return false;
+  return true;
+}
+
+function sleepTab(t) {
+  if (!canSleep(t)) return false;
+  const h = t.wc.navigationHistory;
+  t.sleeping = { entries: h.getAllEntries(), index: h.getActiveIndex(), zoom: t.wc.getZoomFactor() };
+  t.darkCss = null;
+  t.blocked = null;
+  t.wc.loadURL(SLEEP_URL).catch(() => {});
+  pushState();
+  return true;
+}
+
+function wakeTab(t) {
+  const s = t.sleeping;
+  if (!s) return;
+  t.sleeping = null;
+  t.blank = true; // the logo loader covers the page while it comes back
+  // History can only be restored into a page that hasn't loaded anything yet,
+  // so the tab gets a fresh page and the old placeholder is closed.
+  const old = t.view;
+  const muted = !old.webContents.isDestroyed() && old.webContents.isAudioMuted();
+  const view = new WebContentsView({ webPreferences: TAB_PREFERENCES });
+  view.setBackgroundColor(themeTokens().surface);
+  view.setVisible(old.getVisible());
+  view.setBounds(old.getBounds());
+  setRadius(view, pageRadius());
+  win.contentView.addChildView(view);
+  t.view = view;
+  t.wc = view.webContents;
+  t.wc.setAudioMuted(muted);
+  wireTab(t);
+  win.contentView.removeChildView(old);
+  if (!old.webContents.isDestroyed()) old.webContents.close();
+  restack();
+  const fallback = () => t.wc.loadURL(t.url).catch(() => {});
+  if (s.entries?.length) {
+    t.wc.navigationHistory.restore({ entries: s.entries, index: s.index })
+      .then(() => { if (s.zoom && s.zoom !== 1) t.wc.setZoomFactor(s.zoom); })
+      .catch((err) => { t.wakeError = String(err?.message || err); fallback(); });
+  } else fallback();
+  pushState();
+}
+
+function sleepIdleTabs(force = false) {
+  const minutes = Number(settings().sleepTabs);
+  if (!force && !minutes) return 0;
+  let n = 0;
+  for (const t of tabs.values()) {
+    if (!force && Date.now() - (t.lastSeen || 0) < minutes * 60_000) continue;
+    if (sleepTab(t)) n += 1;
+  }
+  return n;
+}
+setInterval(() => { if (win) sleepIdleTabs(); }, 60_000);
 
 // ---------- Split view ----------
 function splitWith(otherId) {
@@ -728,6 +803,7 @@ function reopenClosedTab() {
 
 function reloadTab(t, ignoreCache = false) {
   if (!t) return;
+  if (t.sleeping) return void wakeTab(t);
   if (onErrorPage(t)) t.wc.loadURL(errorTarget(t.url)).catch(() => {});
   else if (ignoreCache) t.wc.reloadIgnoringCache();
   else t.wc.reload();
@@ -787,10 +863,11 @@ function wireTab(t) {
   wc.on('focus', () => { if (t.id !== activeId && splitShowing() && split.ids.includes(t.id)) activateTab(t.id, { focus: false }); });
   wc.on('did-fail-load', ready);
 
-  wc.on('did-start-loading', () => { t.loading = true; pushState(); });
+  wc.on('did-start-loading', () => { if (t.sleeping) return; t.loading = true; pushState(); });
   wc.on('did-stop-loading', () => {
     ready();
     t.loading = false;
+    if (t.sleeping) return;
     // A tab that finishes loading in the background stays lit until it is visited.
     if (t.quiet) t.quiet = false;
     else if (t.id !== activeId) t.unseen = true;
@@ -798,6 +875,7 @@ function wireTab(t) {
   });
 
   wc.on('did-navigate', (_e, url) => {
+    if (t.sleeping) return;
     t.url = url;
     t.title = '';
     t.favicon = null;
@@ -808,24 +886,27 @@ function wireTab(t) {
   });
 
   wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
-    if (!isMainFrame) return;
+    if (!isMainFrame || t.sleeping) return;
     t.url = url;
     pushState();
   });
 
   wc.on('page-title-updated', (_e, title) => {
+    if (t.sleeping) return;
     t.title = title;
     if (t.historyEntry && t.historyEntry.url === t.url) { t.historyEntry.title = title; saveSoon(); }
     pushState();
   });
 
   wc.on('page-favicon-updated', (_e, favicons) => {
+    if (t.sleeping) return;
     t.favicon = favicons.find((f) => f && f !== 'data:,') || null; // "data:," means "no icon"
     if (t.historyEntry && t.historyEntry.url === t.url) t.historyEntry.favicon = t.favicon;
     pushState();
   });
 
   wc.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
+    if (t.sleeping) return;
     if (!isMainFrame || code === -3 || url.startsWith(ERROR_URL)) return; // -3: aborted
     const query = new URLSearchParams({ url, code: String(code), desc: description });
     wc.loadURL(`${ERROR_URL}?${query}`).catch(() => {});
@@ -856,7 +937,7 @@ function wireTab(t) {
   wc.on('audio-state-changed', pushState);
   wc.on('before-input-event', (event, input) => { if (handleShortcut(input)) event.preventDefault(); });
   wc.on('context-menu', (_e, params) => showPageMenu(t, params));
-  wc.on('destroyed', () => { if (tabs.has(t.id)) closeTab(t.id); }); // e.g. page called window.close()
+  wc.on('destroyed', () => { if (tabs.has(t.id) && t.wc === wc) closeTab(t.id); }); // e.g. page called window.close()
 }
 
 // ---------------------------------------------------------------------------
@@ -1237,6 +1318,7 @@ function showTabMenu(id) {
       : { label: 'Open beside this tab (split view)', enabled: id !== activeId, click: () => splitWith(id) },
     { type: 'separator' },
     { label: 'Reload', click: () => reloadTab(t) },
+    { label: 'Put to sleep', sublabel: 'Frees its memory until you click it', enabled: canSleep(t), click: () => sleepTab(t) },
     { label: t.pinned ? 'Unpin tab' : 'Pin tab', click: () => togglePin(id) },
     { label: 'Duplicate', click: () => createTab(restorableUrl(t), { index: order.indexOf(id) + 1 }) },
     { label: t.wc.isAudioMuted() ? 'Unmute tab' : 'Mute tab', click: () => { t.wc.setAudioMuted(!t.wc.isAudioMuted()); pushState(); } },
@@ -1483,6 +1565,7 @@ const commands = {
   darkWeb: () => toggleDarkWeb(),
   shieldMenu: () => showShieldMenu(),
   splitWith: (id) => splitWith(id),
+  sleepOthers: () => sleepIdleTabs(true),
   splitNew: () => splitWithNewTab(),
   toggleSplit: () => toggleSplit(),
   unsplit: () => unsplit(),
@@ -1600,6 +1683,7 @@ async function handleSettingsPost(u, request) {
 
 async function handleInternal(request) {
   const u = new URL(request.url);
+  if (u.hostname === 'sleep') return new Response('<!doctype html><meta charset="utf-8"><title>Sleeping</title>', { headers: { 'content-type': 'text/html' } });
   if (!PAGE_HOSTS.has(u.hostname)) return new Response('Not found', { status: 404 });
   if (u.pathname === '/data.json') return Response.json(pageData(u.hostname));
   if (u.pathname === '/theme.css') {
@@ -1962,6 +2046,26 @@ async function runSmokeTest(outDir) {
     closeTab(R);
     await wait(200);
     report.split.closeEndsSplit = split === null && activeId === L && b(L).width === pageRect().width;
+
+    // Sleeping tabs: a background tab with history sleeps, keeps its title, and wakes with history intact.
+    const sleeper = createTab('https://example.com/', { activate: false });
+    await wait(2500);
+    sleeper.wc.loadURL('https://example.org/');
+    await wait(2500);
+    const beforeSleep = { title: tabTitle(sleeper), entries: sleeper.wc.navigationHistory.length(), index: sleeper.wc.navigationHistory.getActiveIndex() };
+    const slept = sleepTab(sleeper);
+    await wait(1200);
+    report.sleep = { slept, beforeSleep, sleepingUrl: sleeper.wc.getURL(), titleWhileAsleep: tabTitle(sleeper), urlWhileAsleep: displayUrl(sleeper),
+      uiFaded: await ui.webContents.executeJavaScript(`document.querySelectorAll('.tab.sleeping').length`),
+      activeCantSleep: !sleepTab(activeTab()) };
+    activateTab(sleeper.id);
+    await settle();
+    await wait(500);
+    const h = sleeper.wc.navigationHistory;
+    report.sleep.wakeError = sleeper.wakeError || null;
+    report.sleep.entriesAfter = sleeper.wc.navigationHistory.getAllEntries().map((e) => e.url);
+    report.sleep.woke = { url: sleeper.wc.getURL(), title: tabTitle(sleeper), entries: h.length(), index: h.getActiveIndex(), canGoBack: h.canGoBack(), sleeping: !!sleeper.sleeping };
+    closeTab(sleeper.id);
 
     // Settings page, themes and layouts.
     createTab(SETTINGS_URL);

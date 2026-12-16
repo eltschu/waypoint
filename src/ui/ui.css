@@ -718,3 +718,7 @@ body.overlay.split .split-pane { box-shadow: none; }
   background: linear-gradient(90deg, transparent 4px, currentColor 4px 5.5px, transparent 5.5px);
   opacity: 0.6;
 }
+
+/* Sleeping tabs fade back until they're woken. */
+.tab.sleeping:not(.active) .fav, .tab.sleeping:not(.active) .title { opacity: 0.5; }
+.tab.sleeping:not(.active) .fav { filter: grayscale(1); }

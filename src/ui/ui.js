@@ -261,8 +261,9 @@ function renderTabs() {
     el.classList.toggle('unseen', !!t.unseen);
     el.classList.toggle('pinned', !!t.pinned);
     el.classList.toggle('in-split', (state.splitIds || []).includes(t.id));
+    el.classList.toggle('sleeping', !!t.sleeping);
     el.querySelector('.title').textContent = t.title;
-    el.title = t.url ? `${t.title}\n${t.url}` : t.title;
+    el.title = (t.url ? `${t.title}\n${t.url}` : t.title) + (t.sleeping ? "\nSleeping to save memory. Click to wake it." : "");
 
     const fav = t.favicon && !brokenIcons.has(t.favicon) ? t.favicon : null;
     el.classList.toggle('nofav', !fav);
@@ -774,6 +775,7 @@ function paletteActions() {
     state.split && a('Swap split sides', 'layout', () => api.send('swapSplit'), { words: 'side by side flip' }),
     !state.split && a('Split view with a new tab', 'layout', () => api.send('splitNew'), { words: 'side by side two pages' }),
     ...state.tabs.filter((x) => x.id !== state.activeId).map((x) => a(`Split view with: ${x.title || x.url}`, 'layout', () => api.send('splitWith', x.id), { words: 'side by side', hideEmpty: true })),
+    state.tabs.length > 2 && a('Put other tabs to sleep', 'moon', () => api.send('sleepOthers'), { words: 'memory ram performance speed discard' }),
     a('Full screen', 'layout', () => api.send('fullScreen'), { keys: 'F11' }),
     a('Account & sync', 'user', () => api.send('settings', 'account'), { words: 'sign in login' }),
     a('Clear browsing data…', 'close', () => api.send('clearData'), { words: 'delete cookies cache privacy' }),

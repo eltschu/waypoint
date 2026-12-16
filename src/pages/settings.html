@@ -24,6 +24,7 @@
       <a href="#layout">Layout</a>
       <a href="#motion">Motion</a>
       <a href="#privacy">Privacy</a>
+      <a href="#performance">Performance</a>
       <a href="#claude">Claude</a>
       <a href="#account">Account &amp; sync</a>
     </nav>
@@ -117,6 +118,16 @@
         <div class="row">
           <div><div class="label">Block trackers and ads</div><p class="sub">Stops pages from loading well-known advertising and tracking servers, so companies can’t follow you from site to site, and pages load faster. If a site acts up, click the shield in the address bar to allow it there.</p></div>
           <label class="switch"><input type="checkbox" data-setting="blockTrackers"><span></span></label>
+        </div>
+      </section>
+
+      <section id="performance">
+        <h2>Performance</h2>
+        <div class="row">
+          <div><div class="label">Sleeping tabs</div><p class="sub">Tabs you haven’t looked at for a while let go of their memory and stop running in the background. They keep their place and wake up when you click them. Pinned tabs and tabs playing sound never sleep.</p></div>
+          <div class="seg" data-setting="sleepTabs" role="radiogroup" aria-label="Put tabs to sleep after">
+            <button data-value="off">Never</button><button data-value="15">15 min</button><button data-value="30">30 min</button><button data-value="60">1 hour</button>
+          </div>
         </div>
       </section>
 
