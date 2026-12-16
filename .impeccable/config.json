@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "radial-halo",
+        "value": "*",
+        "files": [
+          "src/pages/newtab.html"
+        ],
+        "createdAt": "2026-12-16T19:04:05.682Z",
+        "reason": "Agent: user asked for new-tab wallpapers; aurora/night glows are those wallpapers"
+      }
+    ]
+  }
+}

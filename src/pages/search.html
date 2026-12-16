@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src * data: http: https: waypoint:; style-src 'self'; script-src 'self'">
+  <title>Waypoint Search</title>
+  <link rel="icon" href="logo-blue-64.png">
+  <link rel="stylesheet" href="pages.css">
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body class="search">
+  <header class="search-head band">
+    <div class="search-head-inner">
+      <a class="mini-brand" href="waypoint://newtab/" title="Waypoint home">
+        <img src="wordmark-white.png" alt="Waypoint">
+      </a>
+      <form id="search-form" role="search">
+        <span class="swirl" aria-hidden="true"></span>
+        <input id="sq" type="search" autocomplete="off" spellcheck="false" aria-label="Search the web">
+        <button id="sq-clear" type="button" title="Clear" aria-label="Clear search" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </form>
+    </div>
+  </header>
+
+  <div class="search-body">
+    <main id="results" aria-live="polite"></main>
+    <aside id="about" hidden></aside>
+  </div>
+
+  <script src="search.js"></script>
+</body>
+</html>

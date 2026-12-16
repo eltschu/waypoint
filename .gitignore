@@ -1,0 +1,7 @@
+node_modules/
+dist/
+out/
+*.log
+.impeccable/config.local.json
+.DS_Store
+Thumbs.db

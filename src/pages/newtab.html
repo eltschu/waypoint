@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src * data: http: https: waypoint:; style-src 'self'; script-src 'self'">
+  <title>New Tab</title>
+  <link rel="icon" href="logo-blue-64.png">
+  <link rel="stylesheet" href="pages.css">
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body class="newtab" data-wallpaper="field">
+  <div class="wall" aria-hidden="true"></div>
+  <span class="backdrop swirl" aria-hidden="true"></span>
+  <img class="corner-mark" src="wordmark-white.png" alt="" hidden>
+  <main>
+    <div class="clock" id="clock" hidden>
+      <time id="time"></time>
+      <p id="greeting"></p>
+    </div>
+    <img class="wordmark" id="wordmark" src="wordmark-white.png" alt="Waypoint">
+    <form id="search" role="search">
+      <span class="swirl" aria-hidden="true"></span>
+      <input id="q" type="search" autocomplete="off" spellcheck="false" aria-label="Search the web" placeholder="Search the web">
+    </form>
+    <nav id="tiles" aria-label="Shortcuts"></nav>
+    <p class="hint" id="hint" hidden>Sites you bookmark or visit often will show up here.</p>
+  </main>
+  <a class="customize" href="waypoint://settings/#newtab">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h4"/><path d="M12 17h8"/><circle cx="10" cy="17" r="2"/>
+    </svg>
+    Customize
+  </a>
+  <script src="newtab.js"></script>
+</body>
+</html>

@@ -1,0 +1,1742 @@
+'use strict';
+
+const {
+  app, BaseWindow, WebContentsView, Menu, ipcMain, protocol, net, session,
+  shell, nativeTheme, dialog, clipboard, safeStorage,
+} = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const { pathToFileURL } = require('node:url');
+const { search: webSearch } = require('./search');
+const theme = require('./theme');
+const sync = require('./sync');
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+const APP_NAME = 'Waypoint';
+const SEARCH_NAME = 'Waypoint Search';
+const SEARCH_URL = 'waypoint://search/?q=';
+const NEWTAB_URL = 'waypoint://newtab/';
+const HISTORY_URL = 'waypoint://history/';
+const ERROR_URL = 'waypoint://error/';
+const SETTINGS_URL = 'waypoint://settings/';
+const CLAUDE_URL = 'https://claude.ai/new';
+const PAGES_DIR = path.join(__dirname, 'pages');
+const ASSETS_DIR = path.join(__dirname, 'assets');
+const MAX_HISTORY = 5000;
+const CLAUDE_BUTTON = 64; // the floating button's view, including room for its shadow
+const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+const SMOKE_DIR = process.env.WAYPOINT_SMOKE || '';
+
+app.setName(APP_NAME);
+if (SMOKE_DIR) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'waypoint-smoke-')));
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'waypoint', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
+// ---------------------------------------------------------------------------
+// Persistent data (bookmarks, history, last session)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_SETTINGS = {
+  theme: 'waypoint', // a key of theme.PRESETS, or 'custom'
+  customColor: '#094EFF',
+  mode: 'system', // light | dark | system
+  wallpaper: 'field', // a key of theme.WALLPAPERS
+  showShortcuts: true,
+  showClock: true,
+  greetingName: '',
+  tabsPosition: 'top', // top | side
+  compact: false,
+  floatingPage: true,
+  showHome: true,
+  showBookmarksBar: true,
+  motion: 'full', // full | subtle | off
+  loadingScreen: true,
+  claudeButton: true,
+  claudeSide: 'right', // right | left
+};
+const SETTING_CHOICES = {
+  mode: ['light', 'dark', 'system'],
+  tabsPosition: ['top', 'side'],
+  motion: ['full', 'subtle', 'off'],
+  claudeSide: ['right', 'left'],
+  wallpaper: Object.keys(theme.WALLPAPERS),
+  theme: [...Object.keys(theme.PRESETS), 'custom'],
+};
+
+/** Keep only known settings with the right type (and an allowed value). */
+function cleanSettings(input, base = DEFAULT_SETTINGS) {
+  const out = { ...base };
+  if (!input || typeof input !== 'object') return out;
+  for (const [k, def] of Object.entries(DEFAULT_SETTINGS)) {
+    const v = input[k];
+    if (v === undefined || typeof v !== typeof def) continue;
+    if (SETTING_CHOICES[k] && !SETTING_CHOICES[k].includes(v)) continue;
+    if (k === 'customColor' && !theme.hexRe.test(v)) continue;
+    out[k] = typeof v === 'string' ? v.slice(0, 60) : v;
+  }
+  return out;
+}
+
+const store = {
+  bookmarks: [],
+  removedBookmarks: {}, // url -> time, so a deletion syncs to other devices
+  history: [],
+  settings: { ...DEFAULT_SETTINGS },
+  settingsUpdated: 0,
+  wallpaperFile: '', // this device's custom new-tab image (not synced)
+  account: null, // { name, folder, key (encrypted with safeStorage), lastSync }
+  session: null,
+};
+const storeFile = () => path.join(app.getPath('userData'), 'waypoint-data.json');
+
+function loadStore() {
+  try {
+    const data = JSON.parse(fs.readFileSync(storeFile(), 'utf8'));
+    if (Array.isArray(data.bookmarks)) store.bookmarks = data.bookmarks;
+    if (data.removedBookmarks && typeof data.removedBookmarks === 'object') store.removedBookmarks = data.removedBookmarks;
+    if (Array.isArray(data.history)) store.history = data.history;
+    store.settings = cleanSettings(data.settings);
+    if (typeof data.showBookmarksBar === 'boolean' && !data.settings) store.settings.showBookmarksBar = data.showBookmarksBar;
+    if (typeof data.settingsUpdated === 'number') store.settingsUpdated = data.settingsUpdated;
+    if (typeof data.wallpaperFile === 'string') store.wallpaperFile = data.wallpaperFile;
+    if (data.account && typeof data.account.name === 'string') store.account = data.account;
+    if (data.session && Array.isArray(data.session.urls)) store.session = data.session;
+  } catch { /* first run, or unreadable file: start fresh */ }
+}
+const settings = () => store.settings;
+
+let saveTimer = null;
+function saveSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 1000);
+  syncSoon();
+}
+function saveNow() {
+  clearTimeout(saveTimer);
+  try {
+    fs.mkdirSync(path.dirname(storeFile()), { recursive: true });
+    const tmp = `${storeFile()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(store));
+    fs.renameSync(tmp, storeFile());
+  } catch (err) {
+    console.error('Could not save browser data:', err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// URL helpers
+// ---------------------------------------------------------------------------
+
+const isNewTab = (url) => !url || url.startsWith(NEWTAB_URL);
+
+/** Turn whatever the user typed into a URL: an address, or a web search. */
+function toUrl(input) {
+  const s = String(input || '').trim();
+  if (!s) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(about|data):/i.test(s)) return s;
+  if (/^(localhost|\[[0-9a-f:]+\]|\d{1,3}(\.\d{1,3}){3})(:\d+)?([/?#]|$)/i.test(s)) return `http://${s}`;
+  if (!/\s/.test(s) && /^[^/?#\s]+\.[a-z][a-z0-9-]{1,62}\.?(:\d+)?([/?#].*)?$/i.test(s)) return `https://${s}`;
+  if (!/\s/.test(s) && /^[a-z0-9-]+:\d+([/?#].*)?$/i.test(s)) return `http://${s}`;
+  return SEARCH_URL + encodeURIComponent(s);
+}
+
+function originOf(url) {
+  try {
+    const u = new URL(url);
+    return /^https?:$/.test(u.protocol) ? u.origin : null;
+  } catch { return null; }
+}
+
+// ---------------------------------------------------------------------------
+// Window & tab state
+// ---------------------------------------------------------------------------
+
+let win = null;
+let ui = null; // the browser chrome: full window, behind the page
+let loaderView = null; // the logo loader shown while a page is loading
+let claudeBtn = null; // floating Claude button
+let claudePanel = null; // floating claude.ai panel, created on first open
+let claudeOpen = false;
+let insets = { top: 116, left: 8, right: 8, bottom: 8 }; // page area, reported by the chrome UI
+let overlay = false;
+let htmlFullscreen = false;
+const tabs = new Map();
+let order = [];
+let activeId = null;
+let nextTabId = 1;
+const closedTabs = [];
+const permissionMemory = new Map();
+const downloads = new Map();
+let nextDownloadId = 1;
+
+const activeTab = () => tabs.get(activeId) || null;
+const navHistory = (wc) => wc.navigationHistory || {
+  canGoBack: () => wc.canGoBack(),
+  canGoForward: () => wc.canGoForward(),
+  goBack: () => wc.goBack(),
+  goForward: () => wc.goForward(),
+};
+
+function sendUI(name, data) {
+  if (ui && !ui.webContents.isDestroyed()) ui.webContents.send('ui-event', name, data);
+}
+
+/** For an error page, the address that failed to load (kept in its query string). */
+function errorTarget(url) {
+  if (!url || !url.startsWith(ERROR_URL)) return null;
+  try { return new URL(url).searchParams.get('url') || null; } catch { return null; }
+}
+const onErrorPage = (t) => Boolean(errorTarget(t.url));
+const restorableUrl = (t) => errorTarget(t.url) || t.url;
+const displayUrl = (t) => errorTarget(t.url) || (isNewTab(t.url) ? '' : t.url);
+
+/**
+ * Chromium keeps a history entry for a URL that failed to load. Drop it (and older
+ * error pages for the same URL) so Back leaves the error page instead of retrying.
+ */
+function pruneFailedEntries(wc, failedUrl) {
+  const h = wc.navigationHistory;
+  if (!h || typeof h.getAllEntries !== 'function' || typeof h.removeEntryAtIndex !== 'function') return;
+  const entries = h.getAllEntries();
+  for (let i = h.getActiveIndex() - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (entry.url !== failedUrl && errorTarget(entry.url) !== failedUrl) break;
+    h.removeEntryAtIndex(i);
+  }
+}
+
+function tabTitle(t) {
+  if (t.title) return t.title;
+  if (isNewTab(t.url)) return 'New Tab';
+  const url = displayUrl(t);
+  try { return new URL(url).host || url; } catch { return url || 'Untitled'; }
+}
+
+const themeTokens = () => theme.tokens(settings(), nativeTheme.shouldUseDarkColors);
+
+/** Height of the title-bar row (where the window buttons sit). Keep in sync with ui.css. */
+function topRowHeight() {
+  const s = settings();
+  if (s.tabsPosition === 'side') return s.compact ? 40 : 46;
+  return s.compact ? 36 : 42;
+}
+
+function applyWindowTheme() {
+  if (!win || win.isDestroyed()) return;
+  const t = themeTokens();
+  win.setBackgroundColor(t.field);
+  win.setTitleBarOverlay({ color: t.field, symbolColor: t.ink, height: topRowHeight() });
+  if (loaderView) loaderView.setBackgroundColor(t.surface);
+}
+
+// Tab state is pushed to the toolbar UI, at most once per tick.
+let statePending = false;
+function pushState() {
+  if (statePending) return;
+  statePending = true;
+  setImmediate(() => {
+    statePending = false;
+    if (!ui || ui.webContents.isDestroyed()) return;
+    const snap = snapshot();
+    ui.webContents.send('state', snap);
+    const small = { theme: snap.theme, motion: snap.settings.motion, claudeOpen, claudeSide: snap.settings.claudeSide };
+    for (const v of [loaderView, claudeBtn]) if (v && !v.webContents.isDestroyed()) v.webContents.send('state', small);
+    const t = activeTab();
+    if (win && !win.isDestroyed()) win.setTitle(t ? `${tabTitle(t)} - ${APP_NAME}` : APP_NAME);
+  });
+}
+
+function snapshot() {
+  const t = activeTab();
+  let nav = {};
+  if (t && !t.wc.isDestroyed()) {
+    const h = navHistory(t.wc);
+    const url = displayUrl(t);
+    nav = {
+      url,
+      error: onErrorPage(t),
+      canGoBack: h.canGoBack(),
+      canGoForward: h.canGoForward(),
+      loading: t.loading,
+      zoom: Math.round(t.wc.getZoomFactor() * 100),
+      bookmarked: store.bookmarks.some((b) => b.url === url),
+    };
+  }
+  return {
+    activeId,
+    nav,
+    searchName: SEARCH_NAME,
+    bookmarks: store.bookmarks,
+    showBookmarksBar: settings().showBookmarksBar,
+    settings: settings(),
+    theme: themeTokens(),
+    topHeight: topRowHeight(),
+    claudeOpen,
+    account: store.account ? { name: store.account.name, status: syncState.status } : null,
+    tabs: order.map((id) => {
+      const tab = tabs.get(id);
+      const alive = !tab.wc.isDestroyed();
+      return {
+        id,
+        title: tabTitle(tab),
+        url: displayUrl(tab),
+        favicon: tab.favicon,
+        loading: tab.loading,
+        unseen: !!tab.unseen,
+        pinned: !!tab.pinned,
+        audible: alive && tab.wc.isCurrentlyAudible(),
+        muted: alive && tab.wc.isAudioMuted(),
+      };
+    }),
+  };
+}
+
+// The chrome view fills the window behind everything; the page floats in the area the chrome
+// leaves free (`insets`), with rounded corners. Loader, Claude panel and button sit above it.
+
+function pageRect() {
+  const [width, height] = win.getContentSize();
+  if (htmlFullscreen) return { x: 0, y: 0, width, height };
+  return {
+    x: insets.left,
+    y: insets.top,
+    width: Math.max(0, width - insets.left - insets.right),
+    height: Math.max(0, height - insets.top - insets.bottom),
+  };
+}
+const pageRadius = () => (htmlFullscreen || !settings().floatingPage ? 0 : 12);
+const setRadius = (view, r) => { if (typeof view.setBorderRadius === 'function') view.setBorderRadius(r); };
+
+function claudeButtonRect(r = pageRect()) {
+  const left = settings().claudeSide === 'left';
+  return {
+    x: left ? r.x + 6 : r.x + r.width - CLAUDE_BUTTON - 6,
+    y: r.y + r.height - CLAUDE_BUTTON - 6,
+    width: CLAUDE_BUTTON,
+    height: CLAUDE_BUTTON,
+  };
+}
+
+function claudePanelRect(r = pageRect()) {
+  const b = claudeButtonRect(r);
+  const width = Math.max(280, Math.min(440, r.width - 32));
+  const height = Math.max(240, Math.min(760, b.y - r.y - 12));
+  const left = settings().claudeSide === 'left';
+  return { x: left ? r.x + 16 : r.x + r.width - width - 16, y: b.y - height + 2, width, height };
+}
+
+function layout() {
+  if (!win || win.isDestroyed()) return;
+  const [width, height] = win.getContentSize();
+  ui.setVisible(!htmlFullscreen);
+  ui.setBounds({ x: 0, y: 0, width, height });
+  const r = pageRect();
+  const radius = pageRadius();
+  const t = activeTab();
+  if (t) { t.view.setBounds(r); setRadius(t.view, radius); }
+  if (loaderView) { loaderView.setBounds(r); setRadius(loaderView, radius); }
+  const showClaude = settings().claudeButton && !htmlFullscreen;
+  if (claudeBtn) {
+    claudeBtn.setVisible(showClaude);
+    claudeBtn.setBounds(claudeButtonRect(r));
+  }
+  if (claudePanel && !animating.has(claudePanel)) {
+    claudePanel.setVisible(claudeOpen && !htmlFullscreen);
+    claudePanel.setBounds(claudePanelRect(r));
+  }
+}
+
+/** Stacking order, bottom to top: chrome, tabs, loader, Claude panel, Claude button (chrome on top while its dropdown is open). */
+function restack() {
+  if (!win || win.isDestroyed()) return;
+  const cv = win.contentView;
+  for (const v of [loaderView, claudePanel, claudeBtn]) if (v) cv.addChildView(v);
+  if (overlay) cv.addChildView(ui);
+  else cv.addChildView(ui, 0);
+}
+
+// Smooth view movement (views can't be CSS-animated): ease bounds over a few frames.
+const animating = new Map();
+function animateBounds(view, from, to, ms, done) {
+  clearInterval(animating.get(view));
+  if (settings().motion === 'off') { view.setBounds(to); animating.delete(view); done?.(); return; }
+  const duration = settings().motion === 'subtle' ? ms * 0.6 : ms;
+  const start = Date.now();
+  const ease = (p) => 1 - (1 - p) ** 3;
+  const lerp = (a, b, p) => Math.round(a + (b - a) * p);
+  const step = () => {
+    if (!win || win.isDestroyed()) return clearInterval(animating.get(view));
+    const p = Math.min(1, (Date.now() - start) / duration);
+    const e = ease(p);
+    view.setBounds({ x: lerp(from.x, to.x, e), y: lerp(from.y, to.y, e), width: lerp(from.width, to.width, e), height: lerp(from.height, to.height, e) });
+    if (p >= 1) { clearInterval(animating.get(view)); animating.delete(view); done?.(); }
+  };
+  animating.set(view, setInterval(step, 12));
+  step();
+}
+
+// ---------------------------------------------------------------------------
+// Page loader: the Waypoint logo animation over a page until it has content
+// ---------------------------------------------------------------------------
+
+let loaderShownAt = 0;
+let loaderTimer = null;
+
+function wantsLoader() {
+  const t = activeTab();
+  return !!(t && settings().loadingScreen && t.loading && t.blank && !htmlFullscreen && !t.wc.isDestroyed());
+}
+
+function updateLoader() {
+  if (!loaderView) return;
+  clearTimeout(loaderTimer);
+  const shown = loaderView.getVisible();
+  if (wantsLoader()) {
+    if (!shown) {
+      loaderView.setBounds(pageRect());
+      setRadius(loaderView, pageRadius());
+      loaderView.setVisible(true);
+      loaderView.webContents.send('ui-event', 'show');
+      loaderShownAt = Date.now();
+    }
+    return;
+  }
+  if (!shown) return;
+  // Once shown, stay long enough for the dot to start turning into the logo.
+  const wait = loaderShownAt + 550 - Date.now();
+  if (wait > 0) { loaderTimer = setTimeout(updateLoader, wait); return; }
+  loaderView.webContents.send('ui-event', 'hide');
+  loaderTimer = setTimeout(() => { if (!wantsLoader()) loaderView.setVisible(false); }, 200);
+}
+
+// ---------------------------------------------------------------------------
+// Claude: floating button + panel
+// ---------------------------------------------------------------------------
+
+function ensureClaudePanel() {
+  if (claudePanel) return claudePanel;
+  claudePanel = new WebContentsView({ webPreferences: { contextIsolation: true, sandbox: true, spellcheck: true } });
+  claudePanel.setBackgroundColor(themeTokens().surface);
+  setRadius(claudePanel, 16);
+  claudePanel.setVisible(false);
+  win.contentView.addChildView(claudePanel);
+  const wc = claudePanel.webContents;
+  // Sign-in popups (Google, Apple, SSO) need a real popup window; other links open as tabs.
+  wc.setWindowOpenHandler(({ url, features }) => {
+    if (/^https:\/\/(accounts\.google\.com|appleid\.apple\.com|claude\.ai|[^/]*\.claude\.ai)\//i.test(url) && features) {
+      return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true } };
+    }
+    createTab(url);
+    return { action: 'deny' };
+  });
+  wc.on('before-input-event', (event, input) => { if (handleShortcut(input)) event.preventDefault(); });
+  wc.on('context-menu', (_e, p) => showPanelMenu(wc, p));
+  wc.loadURL(CLAUDE_URL).catch(() => {});
+  restack();
+  return claudePanel;
+}
+
+function setClaude(open, prompt) {
+  if (!win) return;
+  const panel = ensureClaudePanel();
+  if (prompt) panel.webContents.loadURL(`${CLAUDE_URL}?q=${encodeURIComponent(prompt)}`).catch(() => {});
+  if (open === claudeOpen) { if (open) panel.webContents.focus(); return; }
+  claudeOpen = open;
+  const to = claudePanelRect();
+  const b = claudeButtonRect();
+  const from = { x: settings().claudeSide === 'left' ? b.x : b.x + b.width - 40, y: b.y, width: 40, height: 40 };
+  if (open) {
+    panel.setBounds(from);
+    panel.setVisible(true);
+    restack();
+    animateBounds(panel, from, to, 220, () => panel.webContents.focus());
+  } else {
+    animateBounds(panel, panel.getBounds(), from, 160, () => { if (!claudeOpen) panel.setVisible(false); });
+    activeTab()?.wc.focus();
+  }
+  if (claudeBtn) claudeBtn.webContents.send('ui-event', 'open', claudeOpen);
+  pushState();
+}
+const toggleClaude = () => setClaude(!claudeOpen);
+
+function showPanelMenu(wc, p) {
+  const items = [];
+  if (p.linkURL) items.push({ label: 'Open link in new tab', click: () => createTab(p.linkURL) }, { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) }, { type: 'separator' });
+  if (p.isEditable) items.push({ label: 'Cut', enabled: p.editFlags.canCut, click: () => wc.cut() }, { label: 'Paste', enabled: p.editFlags.canPaste, click: () => wc.paste() });
+  if (p.selectionText.trim() || p.isEditable) items.push({ label: 'Copy', enabled: p.editFlags.canCopy, click: () => wc.copy() });
+  items.push({ type: 'separator' }, { label: 'Open Claude in a tab', click: () => { createTab(wc.getURL()); setClaude(false); } },
+    { label: 'Reload', click: () => wc.reload() }, { label: 'Close panel', click: () => setClaude(false) });
+  Menu.buildFromTemplate(items).popup({ window: win });
+}
+
+// ---------------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------------
+
+const TAB_PREFERENCES = { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true };
+
+function createTab(url = NEWTAB_URL, { activate = true, index, adopt, pinned } = {}) {
+  const id = nextTabId++;
+  const view = adopt
+    ? new WebContentsView({ webContents: adopt })
+    : new WebContentsView({ webPreferences: TAB_PREFERENCES });
+  view.setBackgroundColor(isNewTab(url) ? themeTokens().field : themeTokens().surface);
+  view.setVisible(false);
+  setRadius(view, pageRadius());
+  win.contentView.addChildView(view);
+  restack(); // loader, Claude and an open dropdown stay above pages
+
+  const tab = { id, view, wc: view.webContents, url: url || '', title: '', favicon: null,
+    loading: !!adopt, blank: !url?.startsWith('waypoint:'), pinned: !!pinned, historyEntry: null };
+  tabs.set(id, tab);
+  const firstUnpinned = order.findIndex((x) => !tabs.get(x).pinned);
+  const pinnedCount = firstUnpinned < 0 ? order.length : firstUnpinned;
+  let at = index == null ? order.length : Math.max(0, Math.min(index, order.length));
+  at = tab.pinned ? Math.min(at, pinnedCount) : Math.max(at, pinnedCount);
+  order.splice(at, 0, id);
+  wireTab(tab);
+  if (!adopt) tab.wc.loadURL(url).catch(() => { /* reported through did-fail-load */ });
+
+  if (activate || activeId == null) activateTab(id);
+  else pushState();
+  return tab;
+}
+
+function activateTab(id) {
+  const t = tabs.get(id);
+  if (!t) return;
+  const prev = activeTab();
+  if (prev && prev !== t) {
+    prev.view.setVisible(false);
+    if (!prev.wc.isDestroyed()) prev.wc.stopFindInPage('clearSelection');
+    sendUI('close-find');
+  }
+  activeId = id;
+  t.unseen = false;
+  t.view.setVisible(true);
+  layout();
+  updateLoader();
+  if (isNewTab(t.url)) focusAddress();
+  else t.wc.focus();
+  pushState();
+}
+
+function togglePin(id) {
+  const t = tabs.get(id);
+  if (!t) return;
+  t.pinned = !t.pinned;
+  order.splice(order.indexOf(id), 1);
+  const firstUnpinned = order.findIndex((x) => !tabs.get(x).pinned);
+  order.splice(firstUnpinned < 0 ? order.length : firstUnpinned, 0, id);
+  pushState();
+}
+
+async function screenshot() {
+  const t = activeTab();
+  if (!t || t.wc.isDestroyed()) return;
+  const image = await t.wc.capturePage();
+  clipboard.writeImage(image);
+  const dir = path.join(app.getPath('pictures'), 'Waypoint');
+  const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '.');
+  const file = path.join(dir, `Waypoint ${stamp}.png`);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, image.toPNG());
+    const id = nextDownloadId++;
+    const info = { id, name: path.basename(file), state: 'completed', received: fs.statSync(file).size, total: 0, path: file, note: 'Screenshot · copied' };
+    downloads.set(id, info);
+    sendUI('download', info);
+  } catch (err) {
+    console.error('Could not save screenshot:', err);
+  }
+}
+
+function closeTab(id) {
+  const t = tabs.get(id);
+  if (!t) return;
+  const index = order.indexOf(id);
+  if (!isNewTab(t.url)) {
+    closedTabs.push({ url: restorableUrl(t), index });
+    if (closedTabs.length > 25) closedTabs.shift();
+  }
+  order.splice(index, 1);
+  tabs.delete(id);
+  if (win && !win.isDestroyed()) win.contentView.removeChildView(t.view);
+  if (!t.wc.isDestroyed()) t.wc.close();
+
+  if (order.length === 0) {
+    activeId = null;
+    if (win && !win.isDestroyed()) win.close();
+    return;
+  }
+  if (activeId === id) {
+    activeId = null;
+    activateTab(order[Math.min(index, order.length - 1)]);
+  } else {
+    pushState();
+  }
+}
+
+function moveTab(id, toIndex) {
+  const from = order.indexOf(id);
+  if (from < 0) return;
+  order.splice(from, 1);
+  let to = Number(toIndex) || 0;
+  if (to > from) to -= 1;
+  // Pinned tabs stay together at the start.
+  const firstUnpinned = order.findIndex((x) => !tabs.get(x).pinned);
+  const pinnedCount = firstUnpinned < 0 ? order.length : firstUnpinned;
+  to = tabs.get(id).pinned ? Math.min(to, pinnedCount) : Math.max(to, pinnedCount);
+  order.splice(Math.max(0, Math.min(to, order.length)), 0, id);
+  pushState();
+}
+
+function cycleTab(step) {
+  if (order.length < 2) return;
+  const i = order.indexOf(activeId);
+  activateTab(order[(i + step + order.length) % order.length]);
+}
+
+function selectTabNumber(n) {
+  const id = n === 9 ? order[order.length - 1] : order[n - 1];
+  if (id) activateTab(id);
+}
+
+function reopenClosedTab() {
+  const last = closedTabs.pop();
+  if (last) createTab(last.url, { index: last.index });
+}
+
+function reloadTab(t, ignoreCache = false) {
+  if (!t) return;
+  if (onErrorPage(t)) t.wc.loadURL(errorTarget(t.url)).catch(() => {});
+  else if (ignoreCache) t.wc.reloadIgnoringCache();
+  else t.wc.reload();
+}
+
+function zoomTab(t, direction) {
+  if (!t) return;
+  const current = t.wc.getZoomFactor();
+  let next = 1;
+  if (direction > 0) next = ZOOM_STEPS.find((z) => z > current + 0.001) ?? current;
+  if (direction < 0) next = [...ZOOM_STEPS].reverse().find((z) => z < current - 0.001) ?? current;
+  t.wc.setZoomFactor(next);
+  pushState();
+}
+
+function recordVisit(t, url) {
+  t.historyEntry = null;
+  if (!/^https?:/i.test(url)) return;
+  const entry = { url, title: '', favicon: null, time: Date.now() };
+  store.history.push(entry);
+  if (store.history.length > MAX_HISTORY) store.history.splice(0, store.history.length - MAX_HISTORY);
+  t.historyEntry = entry;
+  saveSoon();
+}
+
+function wireTab(t) {
+  const wc = t.wc;
+
+  // Links that open a new window (target=_blank, window.open, middle-click) become tabs.
+  // The new page is created by Chromium so it keeps its opener (needed by sign-in popups).
+  wc.setWindowOpenHandler(({ url, disposition }) => ({
+    action: 'allow',
+    createWindow: (options) => createTab(url, {
+      adopt: options.webContents,
+      activate: disposition !== 'background-tab',
+      index: order.indexOf(t.id) + 1,
+    }).wc,
+  }));
+
+  // The logo loader covers a page from the start of a navigation to a new document until
+  // that document is ready (not for Waypoint's own pages, which load instantly).
+  const ready = () => { if (t.blank) { t.blank = false; if (t.id === activeId) updateLoader(); } };
+  wc.on('did-start-navigation', (details) => {
+    if (!details.isMainFrame || details.isSameDocument || details.url.startsWith('waypoint:')) return;
+    t.blank = true;
+    if (t.id === activeId) {
+      clearTimeout(t.loaderDelay);
+      t.loaderDelay = setTimeout(updateLoader, 140); // fast pages never show it
+    }
+  });
+  wc.on('dom-ready', ready);
+  wc.on('did-fail-load', ready);
+
+  wc.on('did-start-loading', () => { t.loading = true; pushState(); });
+  wc.on('did-stop-loading', () => {
+    ready();
+    t.loading = false;
+    // A tab that finishes loading in the background stays lit until it is visited.
+    if (t.quiet) t.quiet = false;
+    else if (t.id !== activeId) t.unseen = true;
+    pushState();
+  });
+
+  wc.on('did-navigate', (_e, url) => {
+    t.url = url;
+    t.title = '';
+    t.favicon = null;
+    const failed = errorTarget(url);
+    if (failed) pruneFailedEntries(wc, failed);
+    recordVisit(t, url);
+    pushState();
+  });
+
+  wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    if (!isMainFrame) return;
+    t.url = url;
+    pushState();
+  });
+
+  wc.on('page-title-updated', (_e, title) => {
+    t.title = title;
+    if (t.historyEntry && t.historyEntry.url === t.url) { t.historyEntry.title = title; saveSoon(); }
+    pushState();
+  });
+
+  wc.on('page-favicon-updated', (_e, favicons) => {
+    t.favicon = favicons.find((f) => f && f !== 'data:,') || null; // "data:," means "no icon"
+    if (t.historyEntry && t.historyEntry.url === t.url) t.historyEntry.favicon = t.favicon;
+    pushState();
+  });
+
+  wc.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
+    if (!isMainFrame || code === -3 || url.startsWith(ERROR_URL)) return; // -3: aborted
+    const query = new URLSearchParams({ url, code: String(code), desc: description });
+    wc.loadURL(`${ERROR_URL}?${query}`).catch(() => {});
+  });
+
+  wc.on('render-process-gone', (_e, details) => {
+    if (details.reason === 'clean-exit' || wc.isDestroyed()) return;
+    wc.loadURL(`${ERROR_URL}?${new URLSearchParams({ url: restorableUrl(t), code: 'crashed', desc: details.reason })}`)
+      .catch(() => {});
+  });
+
+  wc.on('found-in-page', (_e, result) => {
+    if (t.id === activeId) sendUI('find-result', { active: result.activeMatchOrdinal, matches: result.matches });
+  });
+
+  wc.on('enter-html-full-screen', () => {
+    htmlFullscreen = true;
+    win.setFullScreen(true);
+    layout();
+  });
+  wc.on('leave-html-full-screen', () => {
+    htmlFullscreen = false;
+    win.setFullScreen(false);
+    layout();
+  });
+
+  wc.on('zoom-changed', (_e, direction) => zoomTab(t, direction === 'in' ? 1 : -1));
+  wc.on('audio-state-changed', pushState);
+  wc.on('before-input-event', (event, input) => { if (handleShortcut(input)) event.preventDefault(); });
+  wc.on('context-menu', (_e, params) => showPageMenu(t, params));
+  wc.on('destroyed', () => { if (tabs.has(t.id)) closeTab(t.id); }); // e.g. page called window.close()
+}
+
+// ---------------------------------------------------------------------------
+// Actions shared by shortcuts, menus and the toolbar
+// ---------------------------------------------------------------------------
+
+function focusAddress() {
+  if (!ui || ui.webContents.isDestroyed()) return;
+  ui.webContents.focus();
+  sendUI('focus-address');
+}
+
+function openFind() {
+  if (!ui || htmlFullscreen) return;
+  ui.webContents.focus();
+  sendUI('open-find');
+}
+
+function openUrl(input, where = 'current') {
+  const url = toUrl(input);
+  if (!url) return;
+  if (where === 'background') return void createTab(url, { activate: false, index: order.indexOf(activeId) + 1 });
+  if (where === 'foreground') return void createTab(url, { index: order.indexOf(activeId) + 1 });
+  const t = activeTab();
+  if (!t) return void createTab(url);
+  t.wc.loadURL(url).catch(() => {});
+  t.wc.focus();
+}
+
+function toggleBookmark() {
+  const t = activeTab();
+  if (!t) return;
+  const url = displayUrl(t);
+  if (!url || url.startsWith('waypoint:')) return;
+  const i = store.bookmarks.findIndex((b) => b.url === url);
+  if (i >= 0) removeBookmark(store.bookmarks[i]);
+  else store.bookmarks.push({ url, title: tabTitle(t), favicon: t.favicon, added: Date.now() });
+  saveSoon();
+  pushState();
+}
+
+function removeBookmark(b) {
+  store.bookmarks = store.bookmarks.filter((x) => x !== b);
+  store.removedBookmarks[b.url] = Date.now();
+  saveSoon();
+  pushState();
+}
+
+function toggleBookmarksBar() {
+  updateSettings({ showBookmarksBar: !settings().showBookmarksBar });
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+function updateSettings(patch, { fromSync = false } = {}) {
+  const before = settings();
+  store.settings = cleanSettings(patch, before);
+  if (!fromSync) store.settingsUpdated = Date.now();
+  applySettings(before);
+  saveSoon();
+  return settings();
+}
+
+function applySettings(before = {}) {
+  const s = settings();
+  nativeTheme.themeSource = s.mode;
+  applyWindowTheme();
+  if (claudePanel && !s.claudeButton && claudeOpen) setClaude(false);
+  layout();
+  updateLoader();
+  pushState();
+  // Built-in pages pick up the new theme without a reload.
+  const themeChanged = ['theme', 'customColor', 'mode', 'motion'].some((k) => before[k] !== s[k]);
+  for (const t of tabs.values()) {
+    if (t.wc.isDestroyed() || !t.url.startsWith('waypoint:')) continue;
+    if (themeChanged) t.wc.executeJavaScript(`document.querySelectorAll('link[href^="theme.css"]').forEach((l) => { l.href = 'theme.css?' + Date.now(); })`).catch(() => {});
+    if (isNewTab(t.url)) t.wc.executeJavaScript('window.refreshNewTab && window.refreshNewTab()').catch(() => {});
+  }
+}
+
+async function pickWallpaper() {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: 'Choose a new tab background',
+    properties: ['openFile'],
+    filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif'] }],
+  });
+  if (canceled || !filePaths[0]) return settings();
+  const ext = path.extname(filePaths[0]).toLowerCase();
+  const dest = path.join(app.getPath('userData'), `wallpaper${ext}`);
+  for (const old of fs.readdirSync(app.getPath('userData')).filter((f) => f.startsWith('wallpaper.'))) {
+    fs.rmSync(path.join(app.getPath('userData'), old), { force: true });
+  }
+  fs.copyFileSync(filePaths[0], dest);
+  store.wallpaperFile = dest;
+  return updateSettings({ wallpaper: 'custom' });
+}
+
+// ---------------------------------------------------------------------------
+// Waypoint account: encrypted sync through a cloud folder (see sync.js)
+// ---------------------------------------------------------------------------
+
+const syncState = { status: 'off', message: '' };
+let syncKey = null;
+let syncTimer = null;
+
+function accountStatus() {
+  const a = store.account;
+  return {
+    signedIn: !!a,
+    name: a?.name || '',
+    folder: a?.folder || sync.defaultFolder(),
+    lastSync: a?.lastSync || 0,
+    status: syncState.status,
+    message: syncState.message,
+    file: a ? sync.accountFile(a.folder, a.name) : '',
+  };
+}
+
+function runSync() {
+  const a = store.account;
+  if (!a || !syncKey) return;
+  clearTimeout(syncTimer);
+  try {
+    const file = sync.accountFile(a.folder, a.name);
+    if (!fs.existsSync(a.folder)) throw new Error(`The sync folder isn’t available: ${a.folder}`);
+    const before = JSON.stringify(settings());
+    const merged = sync.merge(store, sync.readRemote(file, syncKey));
+    sync.writeRemote(file, syncKey, merged);
+    a.lastSync = Date.now();
+    syncState.status = 'ok';
+    syncState.message = '';
+    if (JSON.stringify(settings()) !== before) applySettings({});
+    clearTimeout(saveTimer);
+    saveNow();
+    pushState();
+  } catch (err) {
+    syncState.status = 'error';
+    syncState.message = err.message;
+    pushState();
+  }
+}
+
+function syncSoon() {
+  if (!store.account || !syncKey) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(runSync, 8000);
+}
+
+function signIn(name, passphrase, folder) {
+  name = String(name || '').trim();
+  folder = String(folder || '').trim() || sync.defaultFolder();
+  if (!/^[\w .@-]{2,64}$/.test(name)) throw new Error('Pick an account name of 2–64 letters, numbers, spaces, dots or dashes.');
+  if (String(passphrase || '').length < 8) throw new Error('Use a passphrase of at least 8 characters.');
+  if (!folder || !fs.existsSync(folder)) throw new Error('Choose a folder that syncs between your computers (like OneDrive).');
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows can’t protect the sign-in key on this PC.');
+  const key = sync.deriveKey(name, passphrase);
+  const file = sync.accountFile(folder, name);
+  const remote = sync.readRemote(file, key); // throws on a wrong passphrase
+  syncKey = key;
+  store.account = { name, folder, key: safeStorage.encryptString(key.toString('base64')).toString('base64'), lastSync: 0 };
+  runSync();
+  return { created: !remote, ...accountStatus() };
+}
+
+function signOut() {
+  if (store.account && syncKey) runSync();
+  store.account = null;
+  syncKey = null;
+  syncState.status = 'off';
+  syncState.message = '';
+  saveSoon();
+  pushState();
+}
+
+function loadAccountKey() {
+  if (!store.account) return;
+  try {
+    syncKey = Buffer.from(safeStorage.decryptString(Buffer.from(store.account.key, 'base64')), 'base64');
+    syncState.status = 'ok';
+  } catch {
+    syncState.status = 'error';
+    syncState.message = 'Sign in again to keep syncing.';
+  }
+}
+
+function toggleFullScreen() {
+  if (win) win.setFullScreen(!win.isFullScreen());
+}
+
+function toggleDevTools() {
+  const t = activeTab();
+  if (!t) return;
+  if (t.wc.isDevToolsOpened()) t.wc.closeDevTools();
+  else t.wc.openDevTools({ mode: 'detach' });
+}
+
+const goBack = () => { const t = activeTab(); if (t && navHistory(t.wc).canGoBack()) navHistory(t.wc).goBack(); };
+const goForward = () => { const t = activeTab(); if (t && navHistory(t.wc).canGoForward()) navHistory(t.wc).goForward(); };
+const goHome = () => { const t = activeTab(); if (t) t.wc.loadURL(NEWTAB_URL).catch(() => {}); };
+
+async function clearBrowsingData() {
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning',
+    buttons: ['Clear data', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    title: 'Clear browsing data',
+    message: 'Clear browsing data?',
+    detail: 'This deletes your history, cookies, site data and cache. Bookmarks are kept.',
+  });
+  if (response !== 0) return;
+  store.history = [];
+  for (const t of tabs.values()) t.historyEntry = null;
+  saveSoon();
+  await session.defaultSession.clearStorageData();
+  await session.defaultSession.clearCache();
+  permissionMemory.clear();
+}
+
+function showAbout() {
+  dialog.showMessageBox(win, {
+    type: 'info',
+    title: `About ${APP_NAME}`,
+    message: `${APP_NAME} ${app.getVersion()}`,
+    detail: `Chromium ${process.versions.chrome}\nElectron ${process.versions.electron}\n\nData folder:\n${app.getPath('userData')}`,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Menus
+// ---------------------------------------------------------------------------
+
+function showAppMenu() {
+  const t = activeTab();
+  const zoom = t ? Math.round(t.wc.getZoomFactor() * 100) : 100;
+  Menu.buildFromTemplate([
+    { label: 'New tab', accelerator: 'Ctrl+T', click: () => createTab() },
+    { label: 'Reopen closed tab', accelerator: 'Ctrl+Shift+T', enabled: closedTabs.length > 0, click: reopenClosedTab },
+    { type: 'separator' },
+    { label: 'History', accelerator: 'Ctrl+H', click: () => createTab(HISTORY_URL) },
+    { label: 'Show bookmarks bar', type: 'checkbox', checked: settings().showBookmarksBar, accelerator: 'Ctrl+Shift+B', click: toggleBookmarksBar },
+    { type: 'separator' },
+    { label: claudeOpen ? 'Hide Claude' : 'Ask Claude', accelerator: 'Ctrl+Shift+Space', click: toggleClaude },
+    {
+      label: 'Ask Claude about this page',
+      enabled: !!t && /^https?:/.test(t.url),
+      click: () => setClaude(true, `Summarize this page for me: ${activeTab().url}`),
+    },
+    { label: 'Screenshot page', accelerator: 'Ctrl+Shift+S', enabled: !!t, click: screenshot },
+    { type: 'separator' },
+    {
+      label: `Zoom (${zoom}%)`,
+      enabled: !!t,
+      submenu: [
+        { label: 'Zoom in', accelerator: 'Ctrl+=', click: () => zoomTab(activeTab(), 1) },
+        { label: 'Zoom out', accelerator: 'Ctrl+-', click: () => zoomTab(activeTab(), -1) },
+        { label: 'Actual size', accelerator: 'Ctrl+0', click: () => zoomTab(activeTab(), 0) },
+      ],
+    },
+    { label: 'Find in page…', accelerator: 'Ctrl+F', enabled: !!t, click: openFind },
+    { label: 'Print…', accelerator: 'Ctrl+P', enabled: !!t, click: () => activeTab()?.wc.print() },
+    { label: 'Full screen', accelerator: 'F11', type: 'checkbox', checked: win.isFullScreen(), click: toggleFullScreen },
+    { type: 'separator' },
+    { label: 'Developer tools', accelerator: 'F12', enabled: !!t, click: toggleDevTools },
+    { label: 'Clear browsing data…', click: clearBrowsingData },
+    { type: 'separator' },
+    { label: 'Settings', accelerator: 'Ctrl+,', click: openSettings },
+    { label: store.account ? `Account: ${store.account.name}` : 'Sign in to sync…', click: () => openSettings('account') },
+    { label: `About ${APP_NAME}`, click: showAbout },
+    { label: 'Exit', click: () => win.close() },
+  ]).popup({ window: win });
+}
+
+function showTabMenu(id) {
+  const t = tabs.get(id);
+  if (!t) return;
+  const i = order.indexOf(id);
+  Menu.buildFromTemplate([
+    { label: 'New tab to the right', click: () => createTab(NEWTAB_URL, { index: order.indexOf(id) + 1 }) },
+    { type: 'separator' },
+    { label: 'Reload', click: () => reloadTab(t) },
+    { label: t.pinned ? 'Unpin tab' : 'Pin tab', click: () => togglePin(id) },
+    { label: 'Duplicate', click: () => createTab(restorableUrl(t), { index: order.indexOf(id) + 1 }) },
+    { label: t.wc.isAudioMuted() ? 'Unmute tab' : 'Mute tab', click: () => { t.wc.setAudioMuted(!t.wc.isAudioMuted()); pushState(); } },
+    { type: 'separator' },
+    { label: 'Close tab', accelerator: 'Ctrl+W', click: () => closeTab(id) },
+    {
+      label: 'Close other tabs',
+      enabled: order.length > 1,
+      click: () => { activateTab(id); order.filter((x) => x !== id).forEach((x) => closeTab(x)); },
+    },
+    {
+      label: 'Close tabs to the right',
+      enabled: i < order.length - 1,
+      click: () => order.slice(order.indexOf(id) + 1).forEach((x) => closeTab(x)),
+    },
+    { type: 'separator' },
+    { label: 'Reopen closed tab', accelerator: 'Ctrl+Shift+T', enabled: closedTabs.length > 0, click: reopenClosedTab },
+  ]).popup({ window: win });
+}
+
+function showBookmarkMenu(url) {
+  const b = store.bookmarks.find((x) => x.url === url);
+  if (!b) return;
+  Menu.buildFromTemplate([
+    { label: 'Open', click: () => openUrl(b.url) },
+    { label: 'Open in new tab', click: () => openUrl(b.url, 'background') },
+    { label: 'Copy link', click: () => clipboard.writeText(b.url) },
+    { type: 'separator' },
+    {
+      label: 'Delete bookmark',
+      click: () => removeBookmark(b),
+    },
+  ]).popup({ window: win });
+}
+
+function showPageMenu(t, p) {
+  const wc = t.wc;
+  const items = [];
+  const sep = { type: 'separator' };
+  if (p.linkURL) {
+    items.push(
+      { label: 'Open link in new tab', click: () => createTab(p.linkURL, { activate: false, index: order.indexOf(t.id) + 1 }) },
+      { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) },
+      sep,
+    );
+  }
+  if (p.mediaType === 'image' && p.srcURL) {
+    items.push(
+      { label: 'Open image in new tab', click: () => createTab(p.srcURL, { activate: false, index: order.indexOf(t.id) + 1 }) },
+      { label: 'Save image as…', click: () => wc.downloadURL(p.srcURL) },
+      { label: 'Copy image', click: () => wc.copyImageAt(p.x, p.y) },
+      { label: 'Copy image address', click: () => clipboard.writeText(p.srcURL) },
+      sep,
+    );
+  }
+  if (p.isEditable) {
+    items.push(
+      { label: 'Undo', enabled: p.editFlags.canUndo, click: () => wc.undo() },
+      { label: 'Redo', enabled: p.editFlags.canRedo, click: () => wc.redo() },
+      sep,
+      { label: 'Cut', enabled: p.editFlags.canCut, click: () => wc.cut() },
+      { label: 'Copy', enabled: p.editFlags.canCopy, click: () => wc.copy() },
+      { label: 'Paste', enabled: p.editFlags.canPaste, click: () => wc.paste() },
+      { label: 'Select all', click: () => wc.selectAll() },
+      sep,
+    );
+  } else if (p.selectionText.trim()) {
+    const text = p.selectionText.trim().replace(/\s+/g, ' ');
+    const short = text.length > 30 ? `${text.slice(0, 30)}…` : text;
+    items.push(
+      { label: 'Copy', click: () => wc.copy() },
+      { label: `Search for “${short}”`, click: () => createTab(SEARCH_URL + encodeURIComponent(text), { index: order.indexOf(t.id) + 1 }) },
+      { label: `Ask Claude about “${short}”`, click: () => setClaude(true, `Explain this:\n\n"${text.slice(0, 4000)}"`) },
+      sep,
+    );
+  }
+  if (!p.linkURL && p.mediaType === 'none' && !p.isEditable && !p.selectionText.trim()) {
+    const h = navHistory(wc);
+    items.push(
+      { label: 'Back', enabled: h.canGoBack(), click: goBack },
+      { label: 'Forward', enabled: h.canGoForward(), click: goForward },
+      { label: 'Reload', click: () => reloadTab(t) },
+      sep,
+      { label: 'Print…', click: () => wc.print() },
+      sep,
+    );
+  }
+  items.push({ label: 'Inspect', click: () => { wc.inspectElement(p.x, p.y); } });
+  Menu.buildFromTemplate(items).popup({ window: win });
+}
+
+function showAddressMenu(p) {
+  if (!p.isEditable) return;
+  const wc = ui.webContents;
+  const pasteText = clipboard.readText().trim();
+  Menu.buildFromTemplate([
+    { label: 'Undo', enabled: p.editFlags.canUndo, click: () => wc.undo() },
+    { type: 'separator' },
+    { label: 'Cut', enabled: p.editFlags.canCut, click: () => wc.cut() },
+    { label: 'Copy', enabled: p.editFlags.canCopy, click: () => wc.copy() },
+    { label: 'Paste', enabled: p.editFlags.canPaste, click: () => wc.paste() },
+    { label: 'Paste and go', enabled: !!pasteText, click: () => openUrl(pasteText) },
+    { type: 'separator' },
+    { label: 'Select all', click: () => wc.selectAll() },
+  ]).popup({ window: win });
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard shortcuts (work wherever focus is: page or toolbar)
+// ---------------------------------------------------------------------------
+
+function handleShortcut(input) {
+  if (input.type !== 'keyDown') return false;
+  const ctrl = input.control || input.meta;
+  const { shift, alt, code } = input;
+  const key = input.key.length === 1 ? input.key.toLowerCase() : input.key;
+  const t = activeTab();
+  const run = (fn) => { fn(); return true; };
+
+  if (ctrl && alt && shift && key === 'i') return run(() => ui.webContents.openDevTools({ mode: 'detach' }));
+  if (ctrl && shift && !alt && code === 'Space') return run(toggleClaude);
+  if (ctrl && shift && !alt && key === 's') return run(screenshot);
+  if (ctrl && !shift && !alt && code === 'Comma') return run(() => openSettings());
+  if (!ctrl && !alt && key === 'Escape' && claudeOpen && claudePanel?.webContents.isFocused()) return run(() => setClaude(false));
+  if (ctrl && !alt) {
+    if (key === 't') return run(() => (shift ? reopenClosedTab() : createTab()));
+    if (key === 'w' || key === 'F4') return run(() => activeId && closeTab(activeId));
+    if (key === 'Tab') return run(() => cycleTab(shift ? -1 : 1));
+    if (key === 'PageDown') return run(() => cycleTab(1));
+    if (key === 'PageUp') return run(() => cycleTab(-1));
+    if (!shift && /^Digit[1-9]$/.test(code)) return run(() => selectTabNumber(Number(code.slice(5))));
+    if (key === 'l') return run(focusAddress);
+    if (key === 'r' || key === 'F5') return run(() => reloadTab(t, shift || key === 'F5'));
+    if (key === 'f') return run(openFind);
+    if (key === 'g') return run(() => sendUI('find-next', shift ? -1 : 1));
+    if (code === 'Equal' || code === 'NumpadAdd') return run(() => zoomTab(t, 1));
+    if (code === 'Minus' || code === 'NumpadSubtract') return run(() => zoomTab(t, -1));
+    if (code === 'Digit0' || code === 'Numpad0') return run(() => zoomTab(t, 0));
+    if (key === 'd' && !shift) return run(toggleBookmark);
+    if (key === 'b' && shift) return run(toggleBookmarksBar);
+    if (key === 'h') return run(() => createTab(HISTORY_URL));
+    if (key === 'p' && !shift) return run(() => t?.wc.print());
+    if (key === 'i' && shift) return run(toggleDevTools);
+    return false;
+  }
+  if (alt && !ctrl) {
+    if (key === 'ArrowLeft') return run(goBack);
+    if (key === 'ArrowRight') return run(goForward);
+    if (key === 'Home') return run(goHome);
+    if (key === 'd') return run(focusAddress);
+    return false;
+  }
+  if (!ctrl && !alt) {
+    if (key === 'F5') return run(() => reloadTab(t, shift));
+    if (key === 'F6') return run(focusAddress);
+    if (key === 'F3') return run(() => sendUI('find-next', shift ? -1 : 1));
+    if (key === 'F11') return run(toggleFullScreen);
+    if (key === 'F12') return run(toggleDevTools);
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Address bar suggestions
+// ---------------------------------------------------------------------------
+
+function suggest(query) {
+  const raw = String(query || '').trim();
+  const q = raw.toLowerCase();
+  if (!q) return { primary: null, items: [] };
+  const target = toUrl(raw);
+  const primary = { url: target, text: raw, isSearch: target.startsWith(SEARCH_URL) };
+
+  const found = new Map();
+  const consider = (url, title, favicon, weight, time = 0) => {
+    if (!`${url} ${title || ''}`.toLowerCase().includes(q)) return null;
+    let e = found.get(url);
+    if (!e) { e = { url, title: '', favicon: null, score: 0, time: 0, bookmark: false }; found.set(url, e); }
+    e.score += weight;
+    if (title) e.title = title;
+    if (favicon) e.favicon = favicon;
+    e.time = Math.max(e.time, time);
+    return e;
+  };
+  for (const h of store.history) consider(h.url, h.title, h.favicon, 1, h.time);
+  for (const b of store.bookmarks) { const e = consider(b.url, b.title, b.favicon, 10); if (e) e.bookmark = true; }
+  for (const e of found.values()) {
+    if (e.url.replace(/^https?:\/\/(www\.)?/i, '').toLowerCase().startsWith(q)) e.score += 25;
+  }
+  const items = [...found.values()]
+    .filter((e) => e.url !== target)
+    .sort((a, b) => b.score - a.score || b.time - a.time)
+    .slice(0, 6);
+  return { primary, items };
+}
+
+// ---------------------------------------------------------------------------
+// Commands from the toolbar UI
+// ---------------------------------------------------------------------------
+
+const commands = {
+  navigate: (text, where) => openUrl(text, where),
+  openUrl: (url, where) => openUrl(url, where),
+  back: goBack,
+  forward: goForward,
+  reload: () => reloadTab(activeTab()),
+  stop: () => activeTab()?.wc.stop(),
+  home: goHome,
+  newTab: () => createTab(),
+  closeTab: (id) => closeTab(id),
+  activate: (id) => { if (id !== activeId) activateTab(id); },
+  moveTab: (id, index) => moveTab(id, index),
+  toggleMute: (id) => {
+    const t = tabs.get(id);
+    if (t) { t.wc.setAudioMuted(!t.wc.isAudioMuted()); pushState(); }
+  },
+  tabMenu: (id) => showTabMenu(id),
+  bookmarkMenu: (url) => showBookmarkMenu(url),
+  appMenu: () => showAppMenu(),
+  toggleBookmark,
+  zoom: (direction) => zoomTab(activeTab(), direction),
+  find: (text, opts = {}) => {
+    const t = activeTab();
+    if (t && text) t.wc.findInPage(String(text), { forward: opts.forward !== false, findNext: !!opts.findNext });
+  },
+  stopFind: () => activeTab()?.wc.stopFindInPage('clearSelection'),
+  focusPage: () => activeTab()?.wc.focus(),
+  showDownload: (id) => { const d = downloads.get(id); if (d?.path) shell.showItemInFolder(d.path); },
+  insets: (next) => {
+    const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+    const n = { top: clamp(next?.top, 600), left: clamp(next?.left, 600), right: clamp(next?.right, 200), bottom: clamp(next?.bottom, 200) };
+    if (JSON.stringify(n) !== JSON.stringify(insets)) { insets = n; layout(); }
+  },
+  overlay: (on) => {
+    overlay = !!on;
+    restack(); // the chrome goes above the page while its dropdown is open
+  },
+  togglePin: (id) => togglePin(id),
+  claude: () => toggleClaude(),
+  settings: (section) => openSettings(section),
+};
+
+function openSettings(section) {
+  const url = SETTINGS_URL + (section ? `#${section}` : '');
+  const existing = order.map((id) => tabs.get(id)).find((t) => t.url.startsWith(SETTINGS_URL));
+  if (existing) {
+    activateTab(existing.id);
+    if (section) existing.wc.executeJavaScript(`location.hash = ${JSON.stringify(section)}`).catch(() => {});
+  } else {
+    createTab(url, { index: order.indexOf(activeId) + 1 });
+  }
+}
+
+ipcMain.on('cmd', (event, name, ...args) => {
+  if (!ui || event.sender !== ui.webContents) return;
+  const fn = commands[name];
+  if (typeof fn === 'function') fn(...args);
+});
+// The floating Claude button has exactly one thing to say.
+ipcMain.on('claude-button', (event) => {
+  if (claudeBtn && event.sender === claudeBtn.webContents) toggleClaude();
+});
+ipcMain.handle('suggest', (event, q) => (ui && event.sender === ui.webContents ? suggest(q) : null));
+
+// ---------------------------------------------------------------------------
+// Internal pages: waypoint://newtab, waypoint://history, waypoint://error
+// ---------------------------------------------------------------------------
+
+const PAGE_HOSTS = new Set(['newtab', 'history', 'error', 'search', 'settings']);
+
+function pageData(host) {
+  if (host === 'newtab') {
+    const bookmarks = store.bookmarks.slice(0, 8);
+    const taken = new Set(bookmarks.map((b) => originOf(b.url)));
+    const counts = new Map();
+    for (const h of store.history) {
+      const o = originOf(h.url);
+      if (!o || taken.has(o)) continue;
+      const e = counts.get(o) || { url: `${o}/`, favicon: null, count: 0 };
+      e.count += 1;
+      if (h.favicon) e.favicon = h.favicon;
+      counts.set(o, e);
+    }
+    const topSites = [...counts.values()].sort((a, b) => b.count - a.count).slice(0, 8 - bookmarks.length);
+    const s = settings();
+    const wallpaper = s.wallpaper === 'custom' && !(store.wallpaperFile && fs.existsSync(store.wallpaperFile)) ? 'field' : s.wallpaper;
+    return {
+      bookmarks, topSites, searchUrl: SEARCH_URL, searchName: SEARCH_NAME,
+      wallpaper, showShortcuts: s.showShortcuts, showClock: s.showClock, greetingName: s.greetingName,
+      account: store.account ? store.account.name : '',
+    };
+  }
+  if (host === 'history') return { history: store.history.slice(-2000).reverse() };
+  if (host === 'settings') {
+    return {
+      settings: settings(),
+      presets: Object.entries(theme.PRESETS).map(([id, p]) => ({ id, name: p.name, light: p.light.field, dark: p.dark.cut || p.dark.field })),
+      wallpapers: theme.WALLPAPERS,
+      hasWallpaperFile: !!(store.wallpaperFile && fs.existsSync(store.wallpaperFile)),
+      account: accountStatus(),
+      version: app.getVersion(),
+    };
+  }
+  return {};
+}
+
+/** POST endpoints used by the settings page. */
+async function handleSettingsPost(u, request) {
+  // A custom header can only be sent by our own pages (cross-site requests would need CORS).
+  if (request.method !== 'POST' || request.headers.get('x-waypoint') !== 'settings') {
+    return new Response('Forbidden', { status: 403 });
+  }
+  let body = {};
+  try { body = await request.json(); } catch { /* empty body */ }
+  try {
+    if (u.pathname === '/save') return Response.json({ settings: updateSettings(body) });
+    if (u.pathname === '/reset') return Response.json({ settings: updateSettings(DEFAULT_SETTINGS) });
+    if (u.pathname === '/wallpaper') return Response.json({ settings: await pickWallpaper() });
+    if (u.pathname === '/account') {
+      if (body.action === 'signin') return Response.json(signIn(body.name, body.passphrase, body.folder));
+      if (body.action === 'signout') { signOut(); return Response.json(accountStatus()); }
+      if (body.action === 'sync') { runSync(); return Response.json(accountStatus()); }
+      if (body.action === 'folder') {
+        const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Choose your sync folder', properties: ['openDirectory'] });
+        return Response.json({ folder: canceled ? '' : filePaths[0] || '' });
+      }
+    }
+  } catch (err) {
+    return Response.json({ error: err.message }, { status: 400 });
+  }
+  return new Response('Not found', { status: 404 });
+}
+
+async function handleInternal(request) {
+  const u = new URL(request.url);
+  if (!PAGE_HOSTS.has(u.hostname)) return new Response('Not found', { status: 404 });
+  if (u.pathname === '/data.json') return Response.json(pageData(u.hostname));
+  if (u.pathname === '/theme.css') {
+    return new Response(theme.css(themeTokens(), settings()), { headers: { 'content-type': 'text/css', 'cache-control': 'no-store' } });
+  }
+  if (u.hostname === 'newtab' && u.pathname === '/wallpaper') {
+    if (!store.wallpaperFile || !fs.existsSync(store.wallpaperFile)) return new Response('Not found', { status: 404 });
+    return net.fetch(pathToFileURL(store.wallpaperFile).toString());
+  }
+  if (u.hostname === 'settings' && u.pathname !== '/' && !u.pathname.includes('.')) return handleSettingsPost(u, request);
+  if (u.hostname === 'search' && u.pathname === '/results.json') {
+    const results = await webSearch(u.searchParams.get('q'), u.searchParams.get('page'), (q) => suggest(q).items);
+    return Response.json(results);
+  }
+  if (u.hostname === 'history' && u.pathname === '/clear') {
+    // A custom header can only be sent by our own page (cross-site requests would need CORS).
+    if (request.method !== 'POST' || request.headers.get('x-waypoint') !== 'history') {
+      return new Response('Forbidden', { status: 403 });
+    }
+    store.history = [];
+    for (const t of tabs.values()) t.historyEntry = null;
+    saveSoon();
+    return Response.json({ ok: true });
+  }
+  const name = u.pathname === '/' ? `${u.hostname}.html` : path.basename(u.pathname);
+  const file = [PAGES_DIR, ASSETS_DIR].map((dir) => path.join(dir, name)).find((f) => fs.existsSync(f));
+  if (!file) return new Response('Not found', { status: 404 });
+  const res = await net.fetch(pathToFileURL(file).toString());
+  // Pages change with the app; never let a stale copy linger.
+  return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') || '', 'cache-control': 'no-cache' } });
+}
+
+// ---------------------------------------------------------------------------
+// Session: user agent, permissions, downloads
+// ---------------------------------------------------------------------------
+
+const AUTO_ALLOW = new Set(['fullscreen', 'clipboard-sanitized-write', 'pointerLock', 'keyboardLock', 'speaker-selection']);
+const PERMISSION_TEXT = {
+  geolocation: 'know your location',
+  notifications: 'show notifications',
+  'clipboard-read': 'see text and images copied to the clipboard',
+  'display-capture': 'see your screen',
+  'idle-detection': 'know when you are actively using this device',
+  'window-management': 'manage windows on all your displays',
+  midiSysex: 'control and reprogram your MIDI devices',
+  openExternal: 'open an external application',
+};
+
+function setupSession(ses) {
+  const ua = ses.getUserAgent().replace(/ (Electron|Waypoint|waypoint-browser)\/\S+/gi, '');
+  ses.setUserAgent(ua);
+  app.userAgentFallback = ua;
+
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    if (AUTO_ALLOW.has(permission)) return callback(true);
+    let text = PERMISSION_TEXT[permission];
+    if (permission === 'media') {
+      const types = details.mediaTypes || [];
+      text = types.includes('video') && types.includes('audio') ? 'use your camera and microphone'
+        : types.includes('video') ? 'use your camera' : 'use your microphone';
+    }
+    if (!text || !win) return callback(false);
+    let origin = '';
+    try { origin = new URL(details.requestingUrl || wc.getURL()).origin; } catch { /* ignore */ }
+    const key = `${origin}|${permission}`;
+    if (permissionMemory.has(key)) return callback(permissionMemory.get(key));
+    let site = origin;
+    try { site = new URL(origin).host || origin; } catch { /* ignore */ }
+    dialog.showMessageBox(win, {
+      type: 'question',
+      buttons: ['Allow', 'Block'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Permission request',
+      message: `${site || 'This page'} wants to ${text}`,
+      detail: permission === 'openExternal' && details.externalURL ? details.externalURL : undefined,
+      checkboxLabel: 'Remember my choice until I close Waypoint',
+      checkboxChecked: true,
+    }).then(({ response, checkboxChecked }) => {
+      const allowed = response === 0;
+      if (checkboxChecked) permissionMemory.set(key, allowed);
+      callback(allowed);
+    }).catch(() => callback(false));
+  });
+
+  ses.on('will-download', (_e, item) => {
+    const id = nextDownloadId++;
+    const info = { id, name: item.getFilename(), state: 'progressing', received: 0, total: item.getTotalBytes(), path: '' };
+    downloads.set(id, info);
+    let last = 0;
+    const update = (force) => {
+      const now = Date.now();
+      if (!force && now - last < 250) return;
+      last = now;
+      info.received = item.getReceivedBytes();
+      info.total = item.getTotalBytes();
+      info.path = item.getSavePath();
+      if (info.path) info.name = path.basename(info.path);
+      sendUI('download', { ...info });
+    };
+    item.on('updated', (_ev, state) => { info.state = state === 'interrupted' ? 'interrupted' : 'progressing'; update(false); });
+    item.once('done', (_ev, state) => { info.state = state; update(true); });
+    update(true);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
+
+function createWindow() {
+  const colors = themeTokens();
+  win = new BaseWindow({
+    width: 1280,
+    height: 840,
+    minWidth: 480,
+    minHeight: 320,
+    title: APP_NAME,
+    icon: path.join(ASSETS_DIR, 'logo-blue-256.png'),
+    show: false,
+    backgroundColor: colors.field,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: colors.field, symbolColor: colors.ink, height: topRowHeight() },
+  });
+
+  const preload = path.join(__dirname, 'preload.js');
+  const viewPrefs = { preload, contextIsolation: true, sandbox: true };
+
+  ui = new WebContentsView({ webPreferences: viewPrefs });
+  ui.setBackgroundColor(colors.field);
+  win.contentView.addChildView(ui);
+
+  loaderView = new WebContentsView({ webPreferences: viewPrefs });
+  loaderView.setBackgroundColor(colors.surface);
+  loaderView.setVisible(false);
+  loaderView.webContents.loadFile(path.join(__dirname, 'ui', 'loader.html'));
+  win.contentView.addChildView(loaderView);
+
+  claudeBtn = new WebContentsView({ webPreferences: viewPrefs });
+  claudeBtn.setBackgroundColor('#00000000');
+  claudeBtn.webContents.loadFile(path.join(__dirname, 'ui', 'claude-button.html'));
+  win.contentView.addChildView(claudeBtn);
+
+  for (const view of [loaderView, claudeBtn]) {
+    const wc = view.webContents;
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('will-navigate', (e) => e.preventDefault());
+    wc.on('before-input-event', (event, input) => { if (handleShortcut(input)) event.preventDefault(); });
+  }
+  layout();
+
+  const uiwc = ui.webContents;
+  uiwc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  uiwc.on('will-navigate', (e) => e.preventDefault()); // e.g. a link dropped on the toolbar
+  uiwc.on('before-input-event', (event, input) => { if (handleShortcut(input)) event.preventDefault(); });
+  uiwc.on('context-menu', (_e, p) => showAddressMenu(p));
+  uiwc.once('did-finish-load', () => {
+    restoreSession();
+    win.show();
+    if (SMOKE_DIR) runSmokeTest(SMOKE_DIR);
+  });
+  uiwc.loadFile(path.join(__dirname, 'ui', 'index.html'));
+
+  win.on('resize', layout);
+  win.on('enter-full-screen', layout);
+  win.on('leave-full-screen', layout);
+  win.on('app-command', (_e, command) => {
+    if (command === 'browser-backward') goBack();
+    if (command === 'browser-forward') goForward();
+  });
+  win.on('close', () => {
+    store.session = {
+      tabs: order.map((id) => ({ url: restorableUrl(tabs.get(id)), pinned: !!tabs.get(id).pinned })),
+      active: order.indexOf(activeId),
+    };
+    saveNow();
+  });
+  win.on('closed', () => {
+    const all = [...tabs.values()];
+    tabs.clear();
+    order = [];
+    for (const t of all) if (!t.wc.isDestroyed()) t.wc.close();
+    for (const v of [ui, loaderView, claudeBtn, claudePanel]) if (v && !v.webContents.isDestroyed()) v.webContents.close();
+    win = null;
+  });
+}
+
+function restoreSession() {
+  const s = store.session;
+  const saved = Array.isArray(s?.tabs) ? s.tabs : (s?.urls || []).map((url) => ({ url, pinned: false }));
+  const list = saved.filter((e) => e && typeof e.url === 'string' && e.url && !e.url.startsWith(ERROR_URL));
+  if (!list.length || SMOKE_DIR) return void createTab(NEWTAB_URL);
+  list.forEach((e) => { createTab(e.url, { activate: false, pinned: !!e.pinned }).quiet = true; });
+  const i = Math.max(0, Math.min(Number(s.active) || 0, order.length - 1));
+  activateTab(order[i]);
+}
+
+nativeTheme.on('updated', () => {
+  if (!win) return;
+  applyWindowTheme();
+  pushState();
+});
+
+// Smooth scrolling everywhere, like the rest of the motion in Waypoint.
+app.commandLine.appendSwitch('enable-smooth-scrolling');
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
+  loadStore();
+  if (SMOKE_DIR) store.settings = cleanSettings(store.settings);
+  nativeTheme.themeSource = settings().mode;
+  loadAccountKey();
+  protocol.handle('waypoint', handleInternal);
+  setupSession(session.defaultSession);
+  createWindow();
+  setTimeout(runSync, 2000); // each is a no-op until you sign in
+  setInterval(runSync, 2 * 60 * 1000);
+});
+
+app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => { if (store.account && syncKey) runSync(); saveNow(); });
+
+// ---------------------------------------------------------------------------
+// Self-test: `WAYPOINT_SMOKE=<folder> npm start` drives the browser, saves
+// screenshots and a JSON report to <folder>, then quits.
+// ---------------------------------------------------------------------------
+
+async function runSmokeTest(outDir) {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const timeout = (p, ms, what) => Promise.race([p, wait(ms).then(() => { throw new Error(`${what} timed out`); })]);
+  const settle = async () => {
+    await wait(400);
+    const t = activeTab();
+    if (t && t.wc.isLoading()) await Promise.race([new Promise((r) => t.wc.once('did-stop-loading', r)), wait(10000)]);
+    await wait(700);
+  };
+  const report = { steps: [], captureErrors: [] };
+  const capture = async (name) => {
+    try {
+      const [top, page] = await timeout(Promise.all([ui.webContents.capturePage(), activeTab().wc.capturePage()]), 6000, 'capture');
+      fs.writeFileSync(path.join(outDir, `${name}-toolbar.png`), top.toPNG());
+      fs.writeFileSync(path.join(outDir, `${name}-page.png`), page.toPNG());
+    } catch (err) {
+      report.captureErrors.push(`${name}: ${err.message}`); // e.g. window covered or screen locked
+    }
+  };
+  const step = (name, extra = {}) => report.steps.push({ name, ...extra, state: snapshot() });
+  try {
+    fs.mkdirSync(outDir, { recursive: true });
+    await settle();
+    step('start', { insets });
+    await capture('1-newtab');
+
+    // The logo loader should appear for a real page load and be gone afterwards.
+    let loaderSeen = false;
+    const poll = setInterval(() => { if (loaderView.getVisible()) loaderSeen = true; }, 30);
+    openUrl('example.com');
+    await settle();
+    clearInterval(poll);
+    await wait(400);
+    report.loader = { seen: loaderSeen, visibleAfter: loaderView.getVisible() };
+    step('navigate example.com');
+    await capture('2-example');
+
+    // Settings page, themes and layouts.
+    createTab(SETTINGS_URL);
+    await settle();
+    report.settingsPage = await activeTab().wc.executeJavaScript(`({
+      swatches: document.querySelectorAll('.swatch').length,
+      walls: document.querySelectorAll('.wall-pick').length,
+      onTheme: document.querySelector('.swatch.on')?.dataset.value,
+      field: getComputedStyle(document.documentElement).getPropertyValue('--field').trim(),
+    })`);
+    await capture('7-settings');
+    updateSettings({ theme: 'sunset', tabsPosition: 'side', mode: 'dark' });
+    await wait(900);
+    report.themedSettings = await activeTab().wc.executeJavaScript(`getComputedStyle(document.documentElement).getPropertyValue('--field').trim()`);
+    report.sideInsets = { ...insets };
+    await capture('8-side-sunset-dark');
+    updateSettings({ theme: 'waypoint', tabsPosition: 'top', mode: 'light', wallpaper: 'aurora' });
+    closeTab(activeId);
+    createTab();
+    await settle();
+    await capture('9-newtab-aurora');
+    updateSettings({ wallpaper: 'field' });
+    closeTab(activeId);
+
+    // Claude panel opens above the page and closes again.
+    setClaude(true);
+    await wait(900);
+    report.claude = { open: claudeOpen, visible: claudePanel.getVisible(), bounds: claudePanel.getBounds(), page: pageRect(), url: claudePanel.webContents.getURL() };
+    setClaude(false);
+    await wait(500);
+    report.claude.closedVisible = claudePanel.getVisible();
+
+    // Account sync against a throwaway folder.
+    const syncDir = fs.mkdtempSync(path.join(os.tmpdir(), 'waypoint-sync-test-'));
+    const pass = `test-${Math.random().toString(36).slice(2)}`;
+    const first = signIn('smoke tester', pass, syncDir);
+    const file = sync.accountFile(syncDir, 'smoke tester');
+    report.sync = { created: first.created, fileExists: fs.existsSync(file), status: syncState.status };
+    signOut();
+    try { signIn('smoke tester', 'wrong-passphrase', syncDir); report.sync.wrongPass = 'accepted?!'; } catch (err) { report.sync.wrongPass = err.message; }
+    const again = signIn('smoke tester', pass, syncDir);
+    report.sync.reSignIn = { created: again.created, bookmarks: store.bookmarks.length };
+    signOut();
+    fs.rmSync(syncDir, { recursive: true, force: true });
+
+    toggleBookmark();
+    await wait(100);
+    step('bookmark');
+    report.suggestExam = suggest('exam');
+    report.toUrl = ['example.com', 'localhost:3000', 'hello world', 'https://a.b/c', '192.168.1.1', 'foo:8080']
+      .map((s) => [s, toUrl(s)]);
+
+    commands.find('domain', { findNext: true, forward: true });
+    await wait(600);
+
+    createTab('https://example.org', { activate: false });
+    await wait(200);
+    step('background tab');
+    activateTab(order[1]);
+    await settle();
+    step('switch tab');
+
+    openUrl('no-such-host.invalid');
+    await settle();
+    await wait(800);
+    step('error page');
+    await capture('3-error');
+
+    reloadTab(activeTab());
+    await settle();
+    await wait(800);
+    const entries = () => activeTab().wc.navigationHistory.getAllEntries().map((e) => e.url);
+    step('reload error page', { entries: entries() });
+
+    goBack();
+    await settle();
+    step('back', { entries: entries() });
+
+    createTab(HISTORY_URL);
+    await settle();
+    step('history page');
+    await capture('4-history');
+
+    openUrl('electron framework');
+    await settle();
+    await wait(4000);
+    report.searchPage = await activeTab().wc.executeJavaScript(`({
+      title: document.title,
+      results: document.querySelectorAll('.r').length,
+      local: document.querySelectorAll('.local-item').length,
+      about: !document.getElementById('about').hidden,
+      notice: document.querySelector('.notice')?.textContent || null,
+      first: document.querySelector('.r-title')?.href || null,
+      more: !!document.querySelector('.more'),
+    })`);
+    step('search');
+    await capture('6-search');
+    const searchTab = activeTab();
+    const navs = [];
+    searchTab.wc.on('did-start-navigation', (d) => { if (d.isMainFrame) navs.push(d.url); });
+    report.moreBefore = { url: searchTab.wc.getURL(), more: await searchTab.wc.executeJavaScript(`document.querySelector('.more')?.outerHTML || null`) };
+    await searchTab.wc.executeJavaScript(`document.querySelector('.more')?.click()`);
+    await wait(5000);
+    report.searchPage2 = await searchTab.wc.executeJavaScript(`document.querySelectorAll('.r').length`).catch((e) => String(e));
+    report.moreAfter = { url: searchTab.wc.getURL(), navs, active: activeTab() === searchTab };
+
+    createTab();
+    await settle();
+    await capture('5-newtab-with-bookmark');
+    closeTab(activeId);
+    reopenClosedTab();
+    step('close/reopen');
+  } catch (err) {
+    report.error = String(err && err.stack || err);
+  }
+  fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(report, null, 2));
+  // Close like a user would; if a page (e.g. claude.ai) holds the quit up, don't wait forever.
+  if (win && !win.isDestroyed()) win.close();
+  app.quit();
+  setTimeout(() => app.exit(0), 4000);
+}

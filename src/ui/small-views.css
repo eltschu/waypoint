@@ -1,0 +1,58 @@
+/* The page loader and the floating Claude button: two tiny views above the page. */
+
+:root {
+  --accent: #094eff;
+  --surface: #ffffff;
+  --cut: #ffffff;
+  --cut-ink: #0a1c46;
+  --claude: #d97757;
+  --spring: cubic-bezier(0.3, 1.45, 0.55, 1);
+}
+
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+
+/* ---------- Loader ---------- */
+
+body.loader { display: grid; place-items: center; background: var(--surface); }
+
+.loader .mark {
+  width: 132px;
+  height: 132px;
+  background-color: var(--accent);
+  -webkit-mask: url("../assets/loader.png") center / contain no-repeat;
+  mask: url("../assets/loader.png") center / contain no-repeat;
+  transition: opacity 0.18s ease-out, transform 0.3s var(--spring);
+}
+body.loader.out .mark { opacity: 0; transform: scale(0.8); }
+body.loader.in .mark { animation: arrive 0.35s var(--spring); }
+@keyframes arrive { from { opacity: 0; transform: scale(0.6); } }
+
+/* ---------- Claude button ---------- */
+
+body.claude { display: grid; place-items: center; }
+
+#claude {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--cut);
+  color: var(--claude);
+  cursor: pointer;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.24), 0 1px 3px rgba(0, 0, 0, 0.18);
+  transition: transform 0.35s var(--spring), box-shadow 0.2s, background-color 0.2s;
+  animation: arrive 0.5s var(--spring) 0.3s both;
+}
+#claude:hover { transform: scale(1.08) rotate(-8deg); box-shadow: 0 9px 22px rgba(0, 0, 0, 0.28), 0 2px 4px rgba(0, 0, 0, 0.18); }
+#claude:active { transform: scale(0.92); }
+#claude:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#claude svg { grid-area: 1 / 1; width: 24px; height: 24px; transition: transform 0.35s var(--spring), opacity 0.15s; }
+#claude .spark { fill: currentColor; }
+#claude .x { color: var(--cut-ink); opacity: 0; transform: rotate(-90deg) scale(0.5); }
+#claude.open .spark { opacity: 0; transform: rotate(90deg) scale(0.4); }
+#claude.open .x { opacity: 1; transform: none; }
+
+body.motion-off *, body.motion-off *::before { animation: none !important; transition: none !important; }

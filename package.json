@@ -1,0 +1,15 @@
+{
+  "name": "waypoint-browser",
+  "productName": "Waypoint",
+  "version": "1.0.0",
+  "description": "A tabbed desktop web browser built on Electron",
+  "main": "src/main.js",
+  "scripts": {
+    "postinstall": "install-electron",
+    "start": "electron ."
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.7.0"
+  }
+}

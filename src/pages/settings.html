@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' data: waypoint:; style-src 'self'; script-src 'self'">
+  <title>Settings</title>
+  <link rel="icon" href="logo-blue-64.png">
+  <link rel="stylesheet" href="pages.css">
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body class="settings">
+  <header class="band">
+    <div class="settings-head">
+      <h1>Settings</h1>
+      <p class="saved" id="saved" aria-live="polite"></p>
+    </div>
+  </header>
+
+  <div class="settings-body">
+    <nav class="settings-nav" aria-label="Settings sections">
+      <a href="#appearance">Appearance</a>
+      <a href="#newtab">New tab</a>
+      <a href="#layout">Layout</a>
+      <a href="#motion">Motion</a>
+      <a href="#claude">Claude</a>
+      <a href="#account">Account &amp; sync</a>
+    </nav>
+
+    <main>
+      <section id="appearance">
+        <h2>Appearance</h2>
+        <div class="row stack">
+          <div class="label">Theme</div>
+          <div class="swatches" id="themes" role="radiogroup" aria-label="Theme"></div>
+        </div>
+        <div class="row">
+          <div><div class="label">Your own colour</div><p class="sub">Pick any colour and Waypoint builds a theme around it.</p></div>
+          <label class="color-pick"><input type="color" id="customColor" aria-label="Custom theme colour"><span>Use it</span></label>
+        </div>
+        <div class="row">
+          <div class="label">Light or dark</div>
+          <div class="seg" data-setting="mode" role="radiogroup" aria-label="Light or dark">
+            <button data-value="light">Light</button><button data-value="dark">Dark</button><button data-value="system">Match Windows</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="newtab">
+        <h2>New tab</h2>
+        <div class="row stack">
+          <div class="label">Background</div>
+          <div class="walls" id="walls" role="radiogroup" aria-label="New tab background"></div>
+        </div>
+        <div class="row">
+          <div class="label">Clock and greeting</div>
+          <label class="switch"><input type="checkbox" data-setting="showClock"><span></span></label>
+        </div>
+        <div class="row">
+          <div><div class="label">Greet me as</div><p class="sub">Leave empty to use your account name.</p></div>
+          <input class="text" type="text" data-setting="greetingName" maxlength="40" placeholder="Your name" spellcheck="false">
+        </div>
+        <div class="row">
+          <div class="label">Shortcuts</div>
+          <label class="switch"><input type="checkbox" data-setting="showShortcuts"><span></span></label>
+        </div>
+      </section>
+
+      <section id="layout">
+        <h2>Layout</h2>
+        <div class="row stack">
+          <div class="label">Tabs</div>
+          <div class="layouts" data-setting="tabsPosition" role="radiogroup" aria-label="Tab position">
+            <button data-value="top"><span class="mini top"><i></i><i></i><i></i></span>Along the top</button>
+            <button data-value="side"><span class="mini side"><i></i><i></i><i></i></span>Down the side</button>
+          </div>
+        </div>
+        <div class="row">
+          <div><div class="label">Floating page</div><p class="sub">Pages sit on the colour with rounded corners. Off: edge to edge.</p></div>
+          <label class="switch"><input type="checkbox" data-setting="floatingPage"><span></span></label>
+        </div>
+        <div class="row">
+          <div><div class="label">Compact</div><p class="sub">Slimmer toolbar and tabs, more room for pages.</p></div>
+          <label class="switch"><input type="checkbox" data-setting="compact"><span></span></label>
+        </div>
+        <div class="row">
+          <div class="label">Bookmarks bar</div>
+          <label class="switch"><input type="checkbox" data-setting="showBookmarksBar"><span></span></label>
+        </div>
+        <div class="row">
+          <div class="label">Home button</div>
+          <label class="switch"><input type="checkbox" data-setting="showHome"><span></span></label>
+        </div>
+      </section>
+
+      <section id="motion">
+        <h2>Motion</h2>
+        <div class="row">
+          <div><div class="label">Animations</div><p class="sub">Springy tabs, sliding highlights and panels.</p></div>
+          <div class="seg" data-setting="motion" role="radiogroup" aria-label="Animations">
+            <button data-value="full">Full</button><button data-value="subtle">Subtle</button><button data-value="off">Off</button>
+          </div>
+        </div>
+        <div class="row">
+          <div><div class="label">Loading screen</div><p class="sub">Your Waypoint logo animation while a page loads.</p></div>
+          <label class="switch"><input type="checkbox" data-setting="loadingScreen"><span></span></label>
+        </div>
+      </section>
+
+      <section id="claude">
+        <h2>Claude</h2>
+        <div class="row">
+          <div><div class="label">Floating Claude button</div><p class="sub">Opens Claude beside any page. Shortcut: Ctrl+Shift+Space. You sign in with your own Claude account.</p></div>
+          <label class="switch"><input type="checkbox" data-setting="claudeButton"><span></span></label>
+        </div>
+        <div class="row">
+          <div class="label">Button corner</div>
+          <div class="seg" data-setting="claudeSide" role="radiogroup" aria-label="Claude button corner">
+            <button data-value="left">Bottom left</button><button data-value="right">Bottom right</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="account">
+        <h2>Account &amp; sync</h2>
+        <div id="signed-out">
+          <p class="intro">Keep your bookmarks, history and settings the same on every computer. Your data is locked with your passphrase and stored in a folder that already syncs between your PCs, like OneDrive. Use the same name and passphrase on your other computer to sign in there.</p>
+          <form id="signin" class="signin">
+            <label>Account name<input class="text" name="name" autocomplete="username" spellcheck="false" required maxlength="64"></label>
+            <label>Passphrase<input class="text" name="passphrase" type="password" autocomplete="current-password" required minlength="8"></label>
+            <div class="folder-row">
+              <label>Sync folder<input class="text" name="folder" spellcheck="false" placeholder="Choose a folder"></label>
+              <button type="button" class="ghost" id="pick-folder">Browse…</button>
+            </div>
+            <p class="form-error" id="signin-error" role="alert"></p>
+            <button class="primary" type="submit">Sign in or create account</button>
+          </form>
+        </div>
+        <div id="signed-in" hidden>
+          <div class="account-card">
+            <span class="avatar" id="avatar"></span>
+            <div class="who">
+              <div class="label" id="account-name"></div>
+              <p class="sub" id="account-status"></p>
+            </div>
+            <button class="ghost" id="sync-now" type="button">Sync now</button>
+            <button class="ghost" id="sign-out" type="button">Sign out</button>
+          </div>
+          <p class="sub folder-note" id="account-folder"></p>
+        </div>
+      </section>
+
+      <p class="reset-row"><button class="ghost" id="reset" type="button">Reset settings to default</button></p>
+    </main>
+  </div>
+  <script src="settings.js"></script>
+</body>
+</html>

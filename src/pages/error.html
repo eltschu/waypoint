@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
+  <title>Page not available</title>
+  <link rel="icon" href="logo-blue-64.png">
+  <link rel="stylesheet" href="pages.css">
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body class="error">
+  <main>
+    <div class="badge" id="badge"></div>
+    <h1 id="headline">This page couldn’t load</h1>
+    <p id="detail"></p>
+    <p><code id="code"></code></p>
+    <div class="actions"><a id="retry" hidden>Try again</a></div>
+  </main>
+  <script src="error.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src * data: http: https: waypoint:; style-src 'self'; script-src 'self'">
+  <title>History</title>
+  <link rel="icon" href="logo-blue-64.png">
+  <link rel="stylesheet" href="pages.css">
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body class="history">
+  <header class="band">
+    <div class="history-head-inner">
+      <h1>History</h1>
+      <input id="filter" type="search" placeholder="Search history" aria-label="Search history" spellcheck="false">
+      <button id="clear" type="button">Clear history</button>
+    </div>
+  </header>
+  <main>
+    <div id="list"></div>
+  </main>
+  <script src="history.js"></script>
+</body>
+</html>
