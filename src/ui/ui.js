@@ -31,6 +31,8 @@ const ICONS = {
   download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  moon: '<path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
 };
 
 function icon(name, className = '') {
@@ -58,7 +60,7 @@ const findCount = $('#find-count');
 const downloadsEl = $('#downloads');
 const btn = {
   back: $('#back'), forward: $('#forward'), reload: $('#reload'), home: $('#home'),
-  star: $('#star'), zoom: $('#zoom'), menu: $('#menu'), newTab: $('#new-tab'), account: $('#account'),
+  star: $('#star'), zoom: $('#zoom'), menu: $('#menu'), newTab: $('#new-tab'), account: $('#account'), darkweb: $('#darkweb'),
 };
 const pretty = $('#pretty');
 const indicator = $('#tab-indicator');
@@ -149,6 +151,7 @@ const handlers = {
 api.onEvent((name, data) => handlers[name]?.(data));
 
 function render() {
+  renderDarkWeb();
   applyLook();
   renderTabs();
   renderToolbar();
@@ -288,6 +291,17 @@ btn.zoom.addEventListener('click', () => api.send('zoom', 0));
 btn.menu.addEventListener('click', () => api.send('appMenu'));
 btn.newTab.addEventListener('click', () => api.send('newTab'));
 btn.account.addEventListener('click', () => api.send('settings', 'account'));
+btn.darkweb.addEventListener('click', () => api.send('darkWeb'));
+
+function renderDarkWeb() {
+  const on = !!state.settings?.darkWeb;
+  if (btn.darkweb.dataset.on === String(on)) return;
+  btn.darkweb.dataset.on = String(on);
+  btn.darkweb.innerHTML = icon(on ? 'sun' : 'moon');
+  btn.darkweb.setAttribute('aria-pressed', String(on));
+  btn.darkweb.title = on ? 'Back to normal websites (Ctrl+Shift+D)' : 'Dark websites (Ctrl+Shift+D)';
+  btn.darkweb.classList.toggle('on', on);
+}
 
 function renderAccount() {
   const a = state.account;

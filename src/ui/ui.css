@@ -585,3 +585,9 @@ body[data-motion="off"] *, body[data-motion="off"] *::before, body[data-motion="
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01s !important; animation-duration: 0.01s !important; }
 }
+
+/* Dark websites toggle: lit while on, and the icon turns over when it changes. */
+#darkweb.on { background: color-mix(in srgb, var(--ink) 18%, transparent); color: var(--ink); }
+#darkweb svg { transition: transform 0.45s var(--spring); }
+#darkweb.on svg { transform: rotate(90deg); }
+body[data-motion="off"] #darkweb svg { transition: none; }

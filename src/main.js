@@ -64,6 +64,7 @@ const DEFAULT_SETTINGS = {
   theme: 'waypoint', // a key of theme.PRESETS, or 'custom'
   customColor: '#094EFF',
   mode: 'system', // light | dark | system
+  darkWeb: false, // dark mode for every website, not just Waypoint
   wallpaper: 'field', // a key of theme.WALLPAPERS
   showShortcuts: true,
   showClock: true,
@@ -683,7 +684,8 @@ function wireTab(t) {
       t.loaderDelay = setTimeout(updateLoader, 140); // fast pages never show it
     }
   });
-  wc.on('dom-ready', ready);
+  wc.on('did-start-navigation', (details) => { if (details.isMainFrame && !details.isSameDocument) t.darkCss = null; });
+  wc.on('dom-ready', () => { applyDarkWeb(t).finally(ready); });
   wc.on('did-fail-load', ready);
 
   wc.on('did-start-loading', () => { t.loading = true; pushState(); });
@@ -821,16 +823,59 @@ function updateSettings(patch, { fromSync = false } = {}) {
   return settings();
 }
 
+/** Light, dark or Windows' choice, except that dark websites mean dark everywhere. */
+const themeSourceFor = (s) => (s.darkWeb ? 'dark' : s.mode);
+
+// ---------- Dark websites ----------
+// Sites that have their own dark design get it (Waypoint reports a dark preference).
+// Light-only sites are turned dark by flipping their colours, then flipping images,
+// video and other media back so photos look right.
+const DARK_WEB_CSS = `
+html { filter: invert(0.92) hue-rotate(180deg) !important; background: #fff !important; }
+img, video, picture, canvas, iframe, embed, object, svg image,
+[style*="background-image"], [data-waypoint-keep] { filter: invert(1) hue-rotate(180deg) !important; }
+picture img { filter: none !important; }
+`;
+const PAGE_BRIGHTNESS = `(() => {
+  const read = (el) => {
+    if (!el) return null;
+    const m = getComputedStyle(el).backgroundColor.match(/[\\d.]+/g);
+    if (!m || (m[3] !== undefined && Number(m[3]) < 0.2)) return null;
+    return (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255;
+  };
+  const fromColorScheme = matchMedia('(prefers-color-scheme: dark)').matches && getComputedStyle(document.documentElement).colorScheme.includes('dark');
+  const bg = read(document.body) ?? read(document.documentElement);
+  return bg === null ? (fromColorScheme ? 0 : 1) : bg;
+})()`;
+
+async function applyDarkWeb(t) {
+  if (!t || t.wc.isDestroyed()) return;
+  const want = settings().darkWeb && /^(https?|file):/.test(t.wc.getURL());
+  if (!want) {
+    if (t.darkCss) { const key = t.darkCss; t.darkCss = null; await t.wc.removeInsertedCSS(key).catch(() => {}); }
+    return;
+  }
+  if (t.darkCss) return;
+  const brightness = await t.wc.executeJavaScript(PAGE_BRIGHTNESS).catch(() => 1);
+  if (brightness < 0.45 || t.wc.isDestroyed() || !settings().darkWeb) return; // already dark
+  t.darkCss = await t.wc.insertCSS(DARK_WEB_CSS, { cssOrigin: 'user' }).catch(() => null);
+}
+
+function toggleDarkWeb() {
+  updateSettings({ darkWeb: !settings().darkWeb });
+}
+
 function applySettings(before = {}) {
   const s = settings();
-  nativeTheme.themeSource = s.mode;
+  nativeTheme.themeSource = themeSourceFor(s);
+  if (before.darkWeb !== s.darkWeb) for (const t of tabs.values()) applyDarkWeb(t);
   applyWindowTheme();
   if (claudePanel && !s.claudeButton && claudeOpen) setClaude(false);
   layout();
   updateLoader();
   pushState();
   // Built-in pages pick up the new theme without a reload.
-  const themeChanged = ['theme', 'customColor', 'mode', 'motion'].some((k) => before[k] !== s[k]);
+  const themeChanged = ['theme', 'customColor', 'mode', 'motion', 'darkWeb'].some((k) => before[k] !== s[k]);
   for (const t of tabs.values()) {
     if (t.wc.isDestroyed() || !t.url.startsWith('waypoint:')) continue;
     if (themeChanged) t.wc.executeJavaScript(`document.querySelectorAll('link[href^="theme.css"]').forEach((l) => { l.href = 'theme.css?' + Date.now(); })`).catch(() => {});
@@ -998,6 +1043,7 @@ function showAppMenu() {
     { label: 'Reopen closed tab', accelerator: 'Ctrl+Shift+T', enabled: closedTabs.length > 0, click: reopenClosedTab },
     { type: 'separator' },
     { label: 'History', accelerator: 'Ctrl+H', click: () => createTab(HISTORY_URL) },
+    { label: 'Dark websites', type: 'checkbox', checked: settings().darkWeb, accelerator: 'Ctrl+Shift+D', click: toggleDarkWeb },
     { label: 'Show bookmarks bar', type: 'checkbox', checked: settings().showBookmarksBar, accelerator: 'Ctrl+Shift+B', click: toggleBookmarksBar },
     { type: 'separator' },
     { label: claudeOpen ? 'Hide Claude' : 'Ask Claude', accelerator: 'Ctrl+Shift+Space', click: toggleClaude },
@@ -1178,6 +1224,7 @@ function handleShortcut(input) {
     if (code === 'Minus' || code === 'NumpadSubtract') return run(() => zoomTab(t, -1));
     if (code === 'Digit0' || code === 'Numpad0') return run(() => zoomTab(t, 0));
     if (key === 'd' && !shift) return run(toggleBookmark);
+    if (key === 'd' && shift) return run(toggleDarkWeb);
     if (key === 'b' && shift) return run(toggleBookmarksBar);
     if (key === 'h') return run(() => createTab(HISTORY_URL));
     if (key === 'p' && !shift) return run(() => t?.wc.print());
@@ -1279,6 +1326,7 @@ const commands = {
   togglePin: (id) => togglePin(id),
   claude: () => toggleClaude(),
   settings: (section) => openSettings(section),
+  darkWeb: () => toggleDarkWeb(),
 };
 
 function openSettings(section) {
@@ -1594,7 +1642,7 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   loadStore();
   if (SMOKE_DIR) store.settings = cleanSettings(store.settings);
-  nativeTheme.themeSource = settings().mode;
+  nativeTheme.themeSource = themeSourceFor(settings());
   loadAccountKey();
   protocol.handle('waypoint', handleInternal);
   setupSession(session.defaultSession);
@@ -1647,6 +1695,26 @@ async function runSmokeTest(outDir) {
     report.loader = { seen: loaderSeen, visibleAfter: loaderView.getVisible() };
     step('navigate example.com');
     await capture('2-example');
+
+    // Dark websites: example.com has its own dark design (kept as is); a light-only page gets darkened.
+    const lightPage = path.join(outDir, 'light.html');
+    fs.writeFileSync(lightPage, '<!doctype html><title>Light page</title><body style="background:#fff;color:#123;font:20px system-ui;padding:40px"><h1>A light-only page</h1><p>White background, dark text, and a photo that must keep its colours:</p><div style="width:220px;height:140px;background:linear-gradient(90deg,#e53935,#fdd835,#43a047)"></div><img alt="" width="220" height="140" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22220%22 height=%22140%22%3E%3Crect width=%22220%22 height=%22140%22 fill=%22%23ff7a00%22/%3E%3Ccircle cx=%22110%22 cy=%2270%22 r=%2240%22 fill=%22%231e88e5%22/%3E%3C/svg%3E"></body>');
+    toggleDarkWeb();
+    await wait(800);
+    report.darkWebNative = { css: !!activeTab().darkCss };
+    createTab(pathToFileURL(lightPage).href);
+    await settle();
+    const pageBg = () => activeTab().wc.executeJavaScript(`getComputedStyle(document.documentElement).filter`);
+    report.darkWeb = { on: settings().darkWeb, css: !!activeTab().darkCss, filter: await pageBg(), source: nativeTheme.themeSource,
+      button: await ui.webContents.executeJavaScript(`document.querySelector('#darkweb').getAttribute('aria-pressed')`) };
+    await capture('2b-example-dark');
+    reloadTab(activeTab());
+    await settle();
+    report.darkWeb.afterReload = { css: !!activeTab().darkCss, filter: await pageBg() };
+    toggleDarkWeb();
+    await wait(500);
+    report.darkWeb.off = { css: !!activeTab().darkCss, filter: await pageBg(), source: nativeTheme.themeSource };
+    closeTab(activeId);
 
     // Settings page, themes and layouts.
     createTab(SETTINGS_URL);
