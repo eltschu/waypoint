@@ -24,6 +24,7 @@
       <a href="#layout">Layout</a>
       <a href="#motion">Motion</a>
       <a href="#privacy">Privacy</a>
+      <a href="#passwords">Passwords</a>
       <a href="#performance">Performance</a>
       <a href="#claude">Claude</a>
       <a href="#account">Account &amp; sync</a>
@@ -142,6 +143,22 @@
         </div>
       </section>
 
+      <section id="passwords">
+        <h2>Passwords</h2>
+        <div class="row">
+          <div><div class="label">Offer to save passwords</div><p class="sub">When you sign in to a site, Waypoint asks whether to remember the password. Passwords are encrypted with your Windows account on this PC. Private tabs never save passwords.</p></div>
+          <label class="switch"><input type="checkbox" data-setting="savePasswords"><span></span></label>
+        </div>
+        <div class="row">
+          <div><div class="label">Fill in saved passwords</div><p class="sub">Fills your username and password in on the site they were saved for. Right-click any password box to suggest a strong password.</p></div>
+          <label class="switch"><input type="checkbox" data-setting="autofillPasswords"><span></span></label>
+        </div>
+        <div class="row">
+          <div><div class="label">Your passwords</div><p class="sub">See, copy, edit and delete saved passwords, and import them from Edge, Chrome or another password manager.</p></div>
+          <a class="ghost" href="waypoint://passwords/">Manage passwords</a>
+        </div>
+      </section>
+
       <section id="performance">
         <h2>Performance</h2>
         <div class="row">
@@ -198,6 +215,7 @@
             <label><input type="checkbox" value="history"> History</label>
             <label><input type="checkbox" value="settings"> Settings and theme</label>
             <label><input type="checkbox" value="tabs"> Open tabs</label>
+            <label><input type="checkbox" value="passwords"> Passwords</label>
           </div>
           <h3 class="minor">Your computers</h3>
           <ul class="device-list" id="device-list"></ul>

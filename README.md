@@ -79,6 +79,14 @@ To run straight from the source instead: `npm start`.
   where they were (back/forward history included) when you click them
 - One window at a time; links opened from other apps arrive as tabs
 
+**Password manager**
+- Offers to save passwords when you sign in, and fills them in next time. A key in the address bar
+  shows the logins saved for the site; right-click a password box to suggest a strong password
+- Passwords are encrypted with your Windows account (DPAPI) on the PC, and sync inside your
+  passphrase-encrypted account file if you sign in. Private tabs never save passwords
+- The Passwords page (menu or `Ctrl+K` › Passwords): search, show, copy, edit, delete, a generator,
+  and CSV import/export, which is how passwords come over from Edge, Chrome, Firefox or Bitwarden
+
 **Make it yours** (`Ctrl+,`)
 - 7 themes or your own colour, light / dark / match Windows
 - **Dark websites** (`Ctrl+Shift+D` or the moon button): every site goes dark. Sites with
@@ -131,6 +139,7 @@ To run straight from the source instead: `npm start`.
 - `src/sync.js`: encrypted account sync (bookmarks, history, settings, open tabs per computer)
 - `src/privacy.js`: link cleaning, HTTPS upgrades, finding Tor
 - `src/importer.js`: import from Edge, Chrome and Brave
+- `src/passwords.js`, `src/tab-preload.js`: password manager (CSV, generator; sign-in detection and filling in pages)
 - `src/theme.js`: theme presets and colour tokens
 - `src/ui/`: the browser chrome (tabs, toolbar, command palette, loader, Claude button)
 - `src/pages/`: built-in pages: `waypoint://newtab`, `search`, `history`, `settings`, error pages

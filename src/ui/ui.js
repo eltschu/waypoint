@@ -39,6 +39,7 @@ const ICONS = {
   sparkle: '<path d="M12 3c.6 4.4 2.6 6.4 7 7-4.4.6-6.4 2.6-7 7-.6-4.4-2.6-6.4-7-7 4.4-.6 6.4-2.6 7-7z"/>',
   pin: '<path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4H6l4-4z"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3"/><path d="m16 7 3 3"/><path d="m18 5 2 2"/>',
   mask: '<path d="M2 12h20"/><path d="M5 12 7 5h10l2 7"/><circle cx="7" cy="17" r="3"/><circle cx="17" cy="17" r="3"/><path d="M10 17h4"/>',
   onion: '<path d="M12 3c-1 3-6 5-6 11a6 6 0 0 0 12 0c0-6-5-8-6-11z"/><path d="M12 9c-1 2-3 3-3 6a3 3 0 0 0 6 0c0-3-2-4-3-6z"/>',
   download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
@@ -166,6 +167,7 @@ function render() {
   renderDarkWeb();
   renderShield();
   renderPrivate();
+  renderKeys();
   renderUpdate();
   renderSplit();
   applyLook();
@@ -756,6 +758,8 @@ function paletteActions() {
   const a = (label, iconName, run, extra = {}) => ({ kind: 'action', label, icon: iconName, run, ...extra });
   return [
     a('New tab', 'plus', () => api.send('newTab'), { keys: 'Ctrl+T' }),
+    a('Passwords', 'key', () => api.send('passwords'), { words: 'password manager logins saved keys vault' }),
+    web && a('Saved passwords for this site', 'key', () => api.send('passwordMenu'), { words: 'login fill password' }),
     a('New private tab', 'mask', () => api.send('newPrivateTab'), { keys: 'Ctrl+Shift+N', words: 'incognito private secret hidden' }),
     a(state.nav?.tor && state.nav.tor !== 'off' ? 'Turn off Tor for private tabs' : 'Tor for private tabs', 'onion', () => api.send('toggleTor'), { words: 'onion dark web anonymous ip hide' }),
     a(s.maxPrivacy ? 'Turn off maximum privacy' : 'Maximum privacy', 'shield', () => api.send('setSetting', { maxPrivacy: !s.maxPrivacy }), { words: 'privacy cookies tracking https strict' }),
@@ -1068,4 +1072,17 @@ function renderPrivate() {
     : tor === 'on' ? 'Private tab going through Tor. Sites can’t see your IP address, and .onion sites work.'
     : tor === 'missing' ? 'Tor isn’t running on this PC, so this private tab can’t load pages. Open Tor Browser (or start the Tor service), then reload.'
     : 'Looking for Tor on this PC…';
+}
+
+// ---------------------------------------------------------------------------
+// Saved passwords: a key in the address bar when this site has some
+// ---------------------------------------------------------------------------
+
+const keysBtn = $('#keys');
+keysBtn.innerHTML = icon('key');
+keysBtn.addEventListener('click', () => api.send('passwordMenu'));
+function renderKeys() {
+  const n = state.nav?.logins || 0;
+  keysBtn.hidden = !n;
+  keysBtn.title = n === 1 ? 'A password is saved for this site' : `${n} passwords are saved for this site`;
 }

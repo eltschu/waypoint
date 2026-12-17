@@ -870,3 +870,49 @@ h3.minor { margin: 22px 0 8px; font-size: 13px; font-weight: 700; letter-spacing
 .import-form > label { display: grid; gap: 6px; font-weight: 600; }
 .import-form .checks { padding-bottom: 9px; }
 #import-result { margin-top: 12px; }
+
+/* ---------- Passwords ---------- */
+a.ghost, a.primary { display: inline-flex; align-items: center; flex: none; text-decoration: none; }
+.ghost.small { height: 32px; padding: 0 12px; border-radius: 9px; font-size: 13px; }
+.ghost.danger:hover { background: rgb(192 22 63 / 0.12); color: #c0163f; }
+.pw-head { align-items: center; flex-wrap: wrap; }
+.pw-count { margin: 0; color: var(--ink-2); font-weight: 600; }
+.pw-search { margin-left: auto; min-width: min(320px, 100%); }
+.pw-main { width: min(900px, calc(100% - 48px)); margin: 0 auto; padding: 28px 0 80px; }
+.pw-note { margin: 0 0 14px; min-height: 0; }
+.pw-note:empty { display: none; }
+.pw-list { margin: 0 0 12px; padding: 0; list-style: none; }
+.pw-row { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+.pw-list .pw-row:first-child { border-top: 0; }
+.pw-disc {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: hsl(var(--h) 62% 46%);
+  color: #fff;
+  font-weight: 700;
+}
+.pw-who { flex: 1; min-width: 0; }
+.pw-who .label { color: inherit; text-decoration: none; }
+.pw-who a.label:hover { text-decoration: underline; }
+.pw-who .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pw-secret, .pw-generated, .text.mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
+.pw-secret { flex: none; width: 15ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.pw-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.pw-empty { padding: 8px 0 14px; }
+.pw-empty .sub { max-width: 64ch; }
+.pw-nomatch { padding: 6px 0 16px; }
+.pw-generated { flex: 1; min-width: 0; font-size: 17px; letter-spacing: 0.04em; overflow-wrap: anywhere; }
+.pw-form { display: grid; gap: 14px; padding: 4px 0 18px; max-width: 560px; }
+.pw-form > label { display: grid; gap: 6px; font-weight: 600; }
+.pw-field { display: flex; gap: 8px; align-items: center; }
+.pw-field .text { flex: 1; min-width: 0; }
+.pw-form-actions { display: flex; gap: 10px; }
+@media (max-width: 720px) {
+  .pw-row { flex-wrap: wrap; }
+  .pw-secret { order: 3; width: auto; flex: 1; }
+  .pw-actions { order: 4; width: 100%; justify-content: flex-start; }
+}

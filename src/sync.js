@@ -61,7 +61,8 @@ function writeRemote(file, key, data) {
 }
 
 const DEVICE_TTL = 60 * 24 * 60 * 60 * 1000; // forget devices not seen for 60 days
-const ALL = { bookmarks: true, history: true, settings: true, tabs: true };
+const ALL = { bookmarks: true, history: true, settings: true, tabs: true, passwords: true };
+const loginKey = (p) => `${p.origin}\n${p.username}`;
 
 /**
  * Merge the account into this device's store (in place) and return the new account contents.
@@ -79,7 +80,27 @@ function merge(store, remote, ctx = {}) {
     settings: remote.settings,
     settingsUpdated: remote.settingsUpdated || 0,
     devices: { ...(remote.devices || {}) },
+    passwords: remote.passwords || [],
+    removedPasswords: remote.removedPasswords || {},
   };
+
+  // Saved passwords (ctx.passwords.list holds this device's, decrypted). Newest edit wins;
+  // a deletion wins over anything older. The whole account file is encrypted with your passphrase.
+  if (what.passwords && ctx.passwords) {
+    const removed = { ...out.removedPasswords };
+    for (const [k, t] of Object.entries(ctx.passwords.removed || {})) removed[k] = Math.max(removed[k] || 0, t);
+    const logins = new Map();
+    for (const p of [...out.passwords, ...ctx.passwords.list]) {
+      if (!p || typeof p.origin !== 'string' || typeof p.password !== 'string') continue;
+      const k = loginKey(p);
+      if ((removed[k] || 0) >= (p.updated || 0)) continue;
+      const have = logins.get(k);
+      if (!have || (p.updated || 0) > (have.updated || 0)) logins.set(k, p);
+    }
+    out.passwords = [...logins.values()];
+    out.removedPasswords = removed;
+    ctx.passwords.result = { list: out.passwords, removed };
+  }
 
   if (what.bookmarks) {
     const removed = { ...out.removedBookmarks };

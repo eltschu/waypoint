@@ -14,6 +14,7 @@ const sync = require('./sync');
 const blocker = require('./blocker');
 const privacy = require('./privacy');
 const importer = require('./importer');
+const passwords = require('./passwords');
 const crypto = require('node:crypto');
 
 // ---------------------------------------------------------------------------
@@ -27,6 +28,7 @@ const NEWTAB_URL = 'waypoint://newtab/';
 const HISTORY_URL = 'waypoint://history/';
 const ERROR_URL = 'waypoint://error/';
 const SETTINGS_URL = 'waypoint://settings/';
+const PASSWORDS_URL = 'waypoint://passwords/';
 const CLAUDE_URL = 'https://claude.ai/new';
 const PAGES_DIR = path.join(__dirname, 'pages');
 const ASSETS_DIR = path.join(__dirname, 'assets');
@@ -77,6 +79,8 @@ const DEFAULT_SETTINGS = {
   blockTrackers: true, // cancel requests to known ad and tracking servers
   maxPrivacy: false, // clean links, block third-party cookies, HTTPS only, hide IP from WebRTC, send GPC
   clearOnExit: false, // delete cookies, site data and cache when Waypoint closes
+  savePasswords: true, // offer to save passwords when you sign in
+  autofillPasswords: true, // fill saved passwords in on sign-in forms
   sleepTabs: '30', // minutes a background tab waits before it sleeps: off | 15 | 30 | 60
   wallpaper: 'field', // a key of theme.WALLPAPERS
   showShortcuts: true,
@@ -126,6 +130,9 @@ const store = {
   account: null, // { name, folder, key (encrypted with safeStorage), lastSync }
   session: null,
   trackerAllow: [], // sites where the blocker is switched off (this device only)
+  passwords: [], // { id, origin, username, secret (encrypted by Windows), created, updated, used }
+  removedPasswords: {}, // origin\nusername -> time, so a deletion syncs
+  neverSave: [], // sites you said never to save passwords for
 };
 const storeFile = () => path.join(app.getPath('userData'), 'waypoint-data.json');
 
@@ -142,6 +149,9 @@ function loadStore() {
     if (data.account && typeof data.account.name === 'string') store.account = data.account;
     if (data.session && (Array.isArray(data.session.tabs) || Array.isArray(data.session.urls))) store.session = data.session;
     if (typeof data.deviceId === 'string') store.deviceId = data.deviceId;
+    if (Array.isArray(data.passwords)) store.passwords = data.passwords.filter((p) => p && typeof p.origin === 'string' && typeof p.secret === 'string');
+    if (data.removedPasswords && typeof data.removedPasswords === 'object') store.removedPasswords = data.removedPasswords;
+    if (Array.isArray(data.neverSave)) store.neverSave = data.neverSave.filter((o) => typeof o === 'string');
     if (typeof data.tor === 'boolean') store.tor = data.tor;
     if (Array.isArray(data.devices)) store.devices = data.devices;
     if (Array.isArray(data.trackerAllow)) store.trackerAllow = data.trackerAllow.filter((h) => typeof h === 'string').slice(0, 500);
@@ -312,6 +322,7 @@ function snapshot() {
       blocked: blockedCount(t),
       blocker: !settings().blockTrackers ? 'off' : store.trackerAllow.includes(hostOf(t.wc.getURL())) ? 'allowed' : 'on',
       private: !!t.private,
+      logins: tabOrigin(t) ? loginsFor(tabOrigin(t)).length : 0,
       tor: t.private && store.tor ? torState.status : null,
       maxPrivacy: settings().maxPrivacy,
     };
@@ -548,7 +559,8 @@ function showPanelMenu(wc, p) {
 // Tabs
 // ---------------------------------------------------------------------------
 
-const TAB_PREFERENCES = { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true };
+const TAB_PREFERENCES = { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true,
+  preload: path.join(__dirname, 'tab-preload.js') }; // sign-in detection and password filling only
 
 // ---------------------------------------------------------------------------
 // Private tabs share one in-memory session: cookies, storage and cache never touch
@@ -950,6 +962,7 @@ function recordVisit(t, url) {
 
 function wireTab(t) {
   setWebRtcPolicy(t);
+  wirePasswords(t);
   const wc = t.wc;
 
   // Links that open a new window (target=_blank, window.open, middle-click) become tabs.
@@ -1264,7 +1277,7 @@ const syncState = { status: 'off', message: '' };
 let syncKey = null;
 let syncTimer = null;
 
-const syncWhat = () => ({ bookmarks: true, history: true, settings: true, tabs: true, ...(store.account?.what || {}) });
+const syncWhat = () => ({ bookmarks: true, history: true, settings: true, tabs: true, passwords: true, ...(store.account?.what || {}) });
 
 function thisDevice() {
   if (!store.deviceId) store.deviceId = crypto.randomUUID();
@@ -1352,7 +1365,9 @@ function runSync() {
     const file = sync.accountFile(a.folder, a.name);
     if (!fs.existsSync(a.folder)) throw new Error(`The sync folder isn’t available: ${a.folder}`);
     const before = JSON.stringify(settings());
-    const merged = sync.merge(store, sync.readRemote(file, syncKey), { what: syncWhat(), device: thisDevice() });
+    const pw = syncWhat().passwords ? passwordsForSync() : null;
+    const merged = sync.merge(store, sync.readRemote(file, syncKey), { what: syncWhat(), device: thisDevice(), passwords: pw });
+    if (pw) applySyncedPasswords(pw.result);
     sync.writeRemote(file, syncKey, merged);
     a.lastSync = Date.now();
     syncState.status = 'ok';
@@ -1446,6 +1461,289 @@ async function clearBrowsingData() {
 }
 
 // ---------------------------------------------------------------------------
+// Password manager. On this PC passwords are encrypted by Windows (DPAPI, tied to your
+// Windows account). When you sync them they travel inside your passphrase-encrypted
+// account file. Pages never see a password until Waypoint fills it into a form on the
+// site it was saved for.
+// ---------------------------------------------------------------------------
+
+const loginKey = (p) => `${p.origin}\n${p.username}`;
+const seal = (text) => safeStorage.encryptString(String(text)).toString('base64');
+function unseal(b64) {
+  try { return safeStorage.decryptString(Buffer.from(b64, 'base64')); } catch { return null; }
+}
+const tabOrigin = (t) => (t && !t.wc.isDestroyed() ? passwords.originOf(t.wc.getURL()) : null);
+const loginsFor = (origin) => store.passwords.filter((p) => p.origin === origin)
+  .sort((a, b) => (b.used || b.updated || 0) - (a.used || a.updated || 0));
+const fromMainFrame = (event) => {
+  const f = event.senderFrame;
+  const m = event.sender.mainFrame;
+  return !!f && !!m && f.processId === m.processId && f.routingId === m.routingId;
+};
+
+function storePassword({ origin, username, password }) {
+  const now = Date.now();
+  const k = loginKey({ origin, username });
+  const have = store.passwords.find((p) => loginKey(p) === k);
+  if (have) {
+    have.secret = seal(password);
+    have.updated = now;
+  } else {
+    store.passwords.push({ id: crypto.randomUUID(), origin, username, secret: seal(password), created: now, updated: now, used: now });
+  }
+  delete store.removedPasswords[k];
+  saveSoon();
+  pushState();
+}
+
+function removePassword(id) {
+  const p = store.passwords.find((x) => x.id === id);
+  if (!p) return false;
+  store.passwords = store.passwords.filter((x) => x !== p);
+  store.removedPasswords[loginKey(p)] = Date.now();
+  saveSoon();
+  pushState();
+  return true;
+}
+
+// Sync works on decrypted copies; they only exist in memory while the account file is written.
+function passwordsForSync() {
+  return {
+    list: store.passwords.map((p) => ({ origin: p.origin, username: p.username, password: unseal(p.secret), created: p.created, updated: p.updated }))
+      .filter((p) => p.password != null),
+    removed: { ...store.removedPasswords },
+  };
+}
+function applySyncedPasswords(result) {
+  if (!result) return;
+  const byKey = new Map(store.passwords.map((p) => [loginKey(p), p]));
+  store.passwords = result.list.map((r) => {
+    const have = byKey.get(loginKey(r));
+    if (have && have.updated === r.updated) return have;
+    return { id: have?.id || crypto.randomUUID(), origin: r.origin, username: r.username, secret: seal(r.password),
+      created: r.created || r.updated, updated: r.updated, used: have?.used || 0 };
+  });
+  store.removedPasswords = result.removed;
+}
+
+function wirePasswords(t) {
+  // Offer to save once the sign-in goes through: the next page loads, or the form goes away.
+  t.askToSave = () => {
+    const p = t.pendingLogin;
+    t.pendingLogin = null;
+    if (p && Date.now() - p.time < 30000) offerToSave(p);
+  };
+  t.wc.on('did-navigate', () => { if (!t.sleeping) t.askToSave(); });
+  t.wc.on('did-navigate-in-page', (_e, _url, isMain) => { if (isMain && !t.sleeping) t.askToSave(); });
+}
+
+let saveDialogOpen = false;
+async function offerToSave(p) {
+  if (!win || win.isDestroyed() || saveDialogOpen) return;
+  saveDialogOpen = true;
+  try {
+    const host = new URL(p.origin).host;
+    const syncs = store.account && syncWhat().passwords;
+    // The self-test has nobody to click Save.
+    const { response } = SMOKE_DIR ? { response: 0 } : await dialog.showMessageBox(win, {
+      type: 'question',
+      noLink: true,
+      title: p.update ? 'Update password' : 'Save password',
+      message: p.update ? `Update your saved password for ${host}?` : `Save your password for ${host}?`,
+      detail: `${p.username ? `Username: ${p.username}\n` : ''}Waypoint keeps it encrypted on this PC${syncs ? ' and in your account' : ''}, and fills it in next time.`,
+      buttons: p.update ? ['Update', 'Not now'] : ['Save', 'Not now', 'Never for this site'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) storePassword(p);
+    if (response === 2 && !store.neverSave.includes(p.origin)) { store.neverSave.push(p.origin); saveSoon(); }
+  } finally {
+    saveDialogOpen = false;
+  }
+}
+
+ipcMain.on('pw:submitted', (event, login) => {
+  const t = tabByWebContentsId(event.sender.id);
+  if (!t || t.private || !fromMainFrame(event) || !settings().savePasswords) return; // private tabs keep nothing
+  const origin = tabOrigin(t);
+  const username = String(login?.username || '').slice(0, 256);
+  const password = String(login?.password || '');
+  if (!origin || !password || password.length > 1024 || store.neverSave.includes(origin)) return;
+  const have = store.passwords.find((p) => loginKey(p) === loginKey({ origin, username }));
+  if (have && unseal(have.secret) === password) { have.used = Date.now(); saveSoon(); return; }
+  t.pendingLogin = { origin, username, password, update: !!have, time: Date.now() };
+});
+ipcMain.on('pw:done', (event) => tabByWebContentsId(event.sender.id)?.askToSave?.());
+ipcMain.handle('pw:autofill', (event) => {
+  const t = tabByWebContentsId(event.sender.id);
+  if (!t || !fromMainFrame(event) || !settings().autofillPasswords) return null;
+  const origin = tabOrigin(t);
+  const login = origin && loginsFor(origin)[0];
+  const password = login ? unseal(login.secret) : null;
+  if (password == null) return null;
+  login.used = Date.now();
+  saveSoon();
+  return { username: login.username, password };
+});
+
+function fillLogin(t, login) {
+  // The page may have moved on since the menu opened: only ever fill on the login's own site.
+  if (!t || t.wc.isDestroyed() || tabOrigin(t) !== login.origin) return;
+  const password = unseal(login.secret);
+  if (password == null) return;
+  login.used = Date.now();
+  saveSoon();
+  t.wc.send('pw:fill', { username: login.username, password });
+}
+
+function copySecret(login) {
+  const password = unseal(login.secret);
+  if (password == null) return false;
+  clipboard.writeText(password);
+  // Don't leave it on the clipboard.
+  setTimeout(() => { if (clipboard.readText() === password) clipboard.clear(); }, 45000);
+  return true;
+}
+
+function suggestPassword(t) {
+  if (!t || t.wc.isDestroyed()) return;
+  t.wc.send('pw:generated', passwords.generatePassword());
+}
+
+function openPasswords() {
+  const existing = order.map((id) => tabs.get(id)).find((t) => t.url.startsWith(PASSWORDS_URL));
+  if (existing) activateTab(existing.id); else createTab(PASSWORDS_URL, { index: order.indexOf(activeId) + 1 });
+}
+
+function loginMenuItems(t, list) {
+  return list.slice(0, 12).map((l) => ({
+    label: menuText(l.username || '(no username)'),
+    submenu: [
+      { label: 'Fill in', click: () => fillLogin(t, l) },
+      { label: 'Copy username', enabled: !!l.username, click: () => clipboard.writeText(l.username) },
+      { label: 'Copy password', click: () => copySecret(l) },
+    ],
+  }));
+}
+
+function showPasswordMenu() {
+  const t = activeTab();
+  if (!t || !win) return;
+  const origin = tabOrigin(t);
+  const host = origin ? new URL(origin).host : '';
+  const list = origin ? loginsFor(origin) : [];
+  const items = [];
+  if (origin) {
+    items.push({ label: list.length ? `Saved for ${menuText(host)}` : `No passwords saved for ${menuText(host)}`, enabled: false });
+    items.push(...loginMenuItems(t, list), { type: 'separator' }, { label: 'Suggest a strong password', click: () => suggestPassword(t) });
+    if (store.neverSave.includes(origin)) {
+      items.push({ label: `Offer to save passwords on ${menuText(host)} again`, click: () => { store.neverSave = store.neverSave.filter((o) => o !== origin); saveSoon(); } });
+    }
+    items.push({ type: 'separator' });
+  }
+  items.push({ label: 'Manage passwords', click: openPasswords });
+  Menu.buildFromTemplate(items).popup({ window: win });
+}
+
+/** Requests from waypoint://passwords: only that page sends the header. */
+async function handlePasswordsRequest(u, request) {
+  if (request.headers.get('x-waypoint') !== 'passwords') return new Response('Forbidden', { status: 403 });
+  if (u.pathname === '/data.json') {
+    return Response.json({
+      logins: store.passwords.map((p) => ({ id: p.id, origin: p.origin, username: p.username, updated: p.updated, used: p.used || 0 }))
+        .sort((a, b) => a.origin.localeCompare(b.origin) || a.username.localeCompare(b.username)),
+      neverSave: store.neverSave,
+      syncing: !!(store.account && syncWhat().passwords),
+      signedIn: !!store.account,
+      savePasswords: settings().savePasswords,
+    });
+  }
+  if (request.method !== 'POST') return new Response('Forbidden', { status: 403 });
+  let body = {};
+  try { body = await request.json(); } catch { /* empty */ }
+  const find = () => store.passwords.find((p) => p.id === body.id);
+  try {
+    switch (u.pathname) {
+      case '/reveal': {
+        const p = find();
+        const password = p ? unseal(p.secret) : null;
+        if (password == null) throw new Error('That password can’t be read on this PC.');
+        return Response.json({ password });
+      }
+      case '/copy': {
+        const p = find();
+        if (!p || !copySecret(p)) throw new Error('That password can’t be read on this PC.');
+        return Response.json({ ok: true });
+      }
+      case '/save': {
+        const origin = passwords.originOf(String(body.url || '').trim());
+        const username = String(body.username || '').trim().slice(0, 256);
+        const password = String(body.password || '');
+        if (!origin) throw new Error('Enter the site’s address, like example.com.');
+        if (!password) throw new Error('Enter a password.');
+        const old = body.id && find();
+        if (old && loginKey(old) !== loginKey({ origin, username })) removePassword(old.id);
+        storePassword({ origin, username, password });
+        return Response.json({ ok: true });
+      }
+      case '/delete':
+        if (!removePassword(body.id)) throw new Error('That login is already gone.');
+        return Response.json({ ok: true });
+      case '/generate':
+        return Response.json({ password: passwords.generatePassword(Math.min(64, Math.max(12, Number(body.length) || 20))) });
+      case '/never':
+        store.neverSave = store.neverSave.filter((o) => o !== body.origin);
+        saveSoon();
+        return Response.json({ ok: true });
+      case '/import': {
+        const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+          title: 'Import passwords from a CSV file',
+          properties: ['openFile'],
+          filters: [{ name: 'CSV files', extensions: ['csv'] }],
+        });
+        if (canceled || !filePaths[0]) return Response.json({ canceled: true });
+        const logins = passwords.loginsFromCsv(fs.readFileSync(filePaths[0], 'utf8'));
+        let added = 0;
+        let updated = 0;
+        for (const l of logins) {
+          const have = store.passwords.find((p) => loginKey(p) === loginKey(l));
+          if (have && unseal(have.secret) === l.password) continue;
+          storePassword(l);
+          if (have) updated += 1; else added += 1;
+        }
+        return Response.json({ found: logins.length, added, updated });
+      }
+      case '/export': {
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'warning',
+          title: 'Export passwords',
+          message: 'Export your passwords to a file?',
+          detail: 'The file isn’t encrypted: anyone who can open it can read every password in it. Delete it once you’ve imported it somewhere else.',
+          buttons: ['Export', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (response !== 0) return Response.json({ canceled: true });
+        const { canceled, filePath } = await dialog.showSaveDialog(win, {
+          title: 'Save passwords as',
+          defaultPath: path.join(app.getPath('downloads'), 'Waypoint Passwords.csv'),
+          filters: [{ name: 'CSV files', extensions: ['csv'] }],
+        });
+        if (canceled || !filePath) return Response.json({ canceled: true });
+        const list = passwordsForSync().list;
+        fs.writeFileSync(filePath, passwords.loginsToCsv(list));
+        return Response.json({ exported: list.length, file: path.basename(filePath) });
+      }
+      default:
+        return new Response('Not found', { status: 404 });
+    }
+  } catch (err) {
+    return Response.json({ error: err.message }, { status: 400 });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Updates: the installed app checks the GitHub releases of eltschu/waypoint,
 // downloads a newer version in the background and installs it on restart.
 // ---------------------------------------------------------------------------
@@ -1515,6 +1813,7 @@ function showAppMenu() {
     { label: 'Reopen closed tab', accelerator: 'Ctrl+Shift+T', enabled: closedTabs.length > 0, click: reopenClosedTab },
     { type: 'separator' },
     { label: 'History', accelerator: 'Ctrl+H', click: () => createTab(HISTORY_URL) },
+    { label: 'Passwords', click: openPasswords },
     { label: 'Split view', type: 'checkbox', checked: splitShowing(), accelerator: 'Ctrl+\\', click: toggleSplit },
     { label: 'Dark websites', type: 'checkbox', checked: settings().darkWeb, accelerator: 'Ctrl+Shift+D', click: toggleDarkWeb },
     { label: 'Show bookmarks bar', type: 'checkbox', checked: settings().showBookmarksBar, accelerator: 'Ctrl+Shift+B', click: toggleBookmarksBar },
@@ -1604,6 +1903,15 @@ function showPageMenu(t, p) {
   const wc = t.wc;
   const items = [];
   const sep = { type: 'separator' };
+  if (p.formControlType === 'input-password' && tabOrigin(t)) {
+    const list = loginsFor(tabOrigin(t));
+    items.push(
+      { label: 'Suggest a strong password', click: () => suggestPassword(t) },
+      ...(list.length ? [{ label: 'Fill in a saved password', submenu: loginMenuItems(t, list) }] : []),
+      { label: 'Manage passwords', click: openPasswords },
+      sep,
+    );
+  }
   if (p.linkURL) {
     items.push(
       { label: 'Open link in new tab', click: () => createTab(p.linkURL, { activate: false, index: order.indexOf(t.id) + 1, private: t.private }) },
@@ -1813,6 +2121,8 @@ const commands = {
   darkWeb: () => toggleDarkWeb(),
   shieldMenu: () => showShieldMenu(),
   accountMenu: () => showAccountMenu(),
+  passwordMenu: () => showPasswordMenu(),
+  passwords: () => openPasswords(),
   newPrivateTab: () => newPrivateTab(),
   toggleTor: () => setTor(!store.tor),
   installUpdate: () => installUpdate(),
@@ -1868,7 +2178,7 @@ ipcMain.handle('suggest', (event, q) => (ui && event.sender === ui.webContents ?
 // Internal pages: waypoint://newtab, waypoint://history, waypoint://error
 // ---------------------------------------------------------------------------
 
-const PAGE_HOSTS = new Set(['newtab', 'history', 'error', 'search', 'settings']);
+const PAGE_HOSTS = new Set(['newtab', 'history', 'error', 'search', 'settings', 'passwords']);
 
 function pageData(host) {
   if (host === 'newtab') {
@@ -1937,7 +2247,7 @@ async function handleSettingsPost(u, request) {
     if (u.pathname === '/account' && body.action === 'what') {
       if (!store.account) throw new Error('Sign in first.');
       const what = {};
-      for (const k of ['bookmarks', 'history', 'settings', 'tabs']) what[k] = body.what?.[k] !== false;
+      for (const k of ['bookmarks', 'history', 'settings', 'tabs', 'passwords']) what[k] = body.what?.[k] !== false;
       store.account.what = what;
       runSync();
       return Response.json(accountStatus());
@@ -1971,6 +2281,9 @@ async function handleInternal(request) {
   const u = new URL(request.url);
   if (u.hostname === 'sleep') return new Response('<!doctype html><meta charset="utf-8"><title>Sleeping</title>', { headers: { 'content-type': 'text/html' } });
   if (!PAGE_HOSTS.has(u.hostname)) return new Response('Not found', { status: 404 });
+  if (u.hostname === 'passwords' && (u.pathname === '/data.json' || (u.pathname !== '/' && !u.pathname.includes('.')))) {
+    return handlePasswordsRequest(u, request);
+  }
   if (u.pathname === '/data.json') return Response.json(pageData(u.hostname));
   if (u.pathname === '/theme.css') {
     return new Response(theme.css(themeTokens(), settings()), { headers: { 'content-type': 'text/css', 'cache-control': 'no-store' } });
@@ -2622,6 +2935,75 @@ async function runSmokeTest(outDir) {
       if (listening) socks.close();
     }
     server.close();
+
+    // ---------- Password manager, against a local sign-in page ----------
+    {
+      const http = require('node:http');
+      const loginPage = '<title>Sign in</title><form action="/welcome" method="post"><input name="user" id="user" type="email"><input name="pass" id="pass" type="password"><button id="go">Sign in</button></form>';
+      const pwServer = http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(req.url.startsWith('/welcome') ? '<title>Welcome</title><p>signed in</p>' : loginPage);
+      });
+      await new Promise((r) => pwServer.listen(0, '127.0.0.1', r));
+      const site = `http://127.0.0.1:${pwServer.address().port}`;
+      const signInWith = async (t, user, pass) => {
+        await t.wc.executeJavaScript(`document.getElementById('user').value = ${JSON.stringify(user)}; document.getElementById('pass').value = ${JSON.stringify(pass)}; document.getElementById('go').click();`);
+        await settle();
+        await wait(800);
+      };
+      const t = createTab(`${site}/login`);
+      await settle();
+      await signInWith(t, 'me@school.test', 'Correct-Horse-9');
+      const saved = store.passwords.find((p) => p.origin === site);
+      report.passwords = {
+        saved: !!saved,
+        username: saved?.username,
+        storedEncrypted: !!saved && !JSON.stringify(saved).includes('Correct-Horse-9'),
+        decrypts: saved ? unseal(saved.secret) === 'Correct-Horse-9' : false,
+      };
+      t.wc.loadURL(`${site}/login`);
+      await settle();
+      await wait(1200);
+      report.passwords.autofilled = await t.wc.executeJavaScript(`[document.getElementById('user').value, document.getElementById('pass').value === 'Correct-Horse-9']`);
+      report.passwords.navLogins = snapshot().nav.logins;
+      report.passwords.keyButton = await uiJs(`!document.getElementById('keys').hidden`);
+      report.passwords.otherSiteCanRead = await t.wc.executeJavaScript(`fetch('waypoint://passwords/data.json', { headers: { 'x-waypoint': 'passwords' } }).then((r) => 'status ' + r.status).catch((e) => 'blocked: ' + e.message)`);
+      await capture('27-password-autofill');
+      // Signing in again with a changed password offers an update.
+      await signInWith(t, 'me@school.test', 'New-Horse-10');
+      report.passwords.updated = unseal(store.passwords.find((p) => p.origin === site).secret) === 'New-Horse-10' && store.passwords.filter((p) => p.origin === site).length === 1;
+      closeTab(t.id);
+
+      // Private tabs never save.
+      const p = newPrivateTab(`${site}/login`);
+      await settle();
+      await signInWith(p, 'secret@school.test', 'Private-Pass-1');
+      report.passwords.privateSaved = store.passwords.some((x) => x.username === 'secret@school.test');
+      closeTab(p.id);
+
+      // The passwords page.
+      createTab(PASSWORDS_URL);
+      await settle();
+      report.passwords.page = await activeTab().wc.executeJavaScript(`(async () => {
+        const rows = document.querySelectorAll('#list .pw-row').length;
+        document.querySelector('#list .pw-row .pw-actions button').click();
+        await new Promise((r) => setTimeout(r, 500));
+        return { rows, revealed: document.querySelector('#list .pw-secret').textContent, generated: document.getElementById('generated').textContent.length, count: document.getElementById('count').textContent };
+      })()`);
+      await capture('28-passwords-page');
+      closeTab(activeTab().id);
+
+      // Passwords sync inside the encrypted account file.
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waypoint-pwsync-'));
+      const pass3 = `test-${Math.random().toString(36).slice(2)}`;
+      signIn('pw tester', pass3, dir);
+      const acct = sync.readRemote(sync.accountFile(dir, 'pw tester'), sync.deriveKey('pw tester', pass3));
+      report.passwords.inAccount = (acct.passwords || []).some((x) => x.origin === site && x.password === 'New-Horse-10');
+      report.passwords.accountFileHidesIt = !fs.readFileSync(sync.accountFile(dir, 'pw tester'), 'utf8').includes('New-Horse-10');
+      signOut();
+      fs.rmSync(dir, { recursive: true, force: true });
+      pwServer.close();
+    }
 
     // ---------- Import from Edge (a fake profile) ----------
     {
