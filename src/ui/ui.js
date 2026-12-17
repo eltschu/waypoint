@@ -162,6 +162,7 @@ api.onEvent((name, data) => handlers[name]?.(data));
 function render() {
   renderDarkWeb();
   renderShield();
+  renderUpdate();
   renderSplit();
   applyLook();
   renderTabs();
@@ -776,6 +777,8 @@ function paletteActions() {
     !state.split && a('Split view with a new tab', 'layout', () => api.send('splitNew'), { words: 'side by side two pages' }),
     ...state.tabs.filter((x) => x.id !== state.activeId).map((x) => a(`Split view with: ${x.title || x.url}`, 'layout', () => api.send('splitWith', x.id), { words: 'side by side', hideEmpty: true })),
     state.tabs.length > 2 && a('Put other tabs to sleep', 'moon', () => api.send('sleepOthers'), { words: 'memory ram performance speed discard' }),
+    state.update && a(`Restart to update to ${state.update.version}`, 'download', () => api.send('installUpdate'), { words: 'upgrade new version' }),
+    a('Check for updates', 'download', () => api.send('settings', 'updates'), { words: 'upgrade new version about' }),
     a('Full screen', 'layout', () => api.send('fullScreen'), { keys: 'F11' }),
     a('Account & sync', 'user', () => api.send('settings', 'account'), { words: 'sign in login' }),
     a('Clear browsing data…', 'close', () => api.send('clearData'), { words: 'delete cookies cache privacy' }),
@@ -1005,3 +1008,18 @@ splitHandle.addEventListener('pointerup', endSplitDrag);
 splitHandle.addEventListener('pointercancel', endSplitDrag);
 splitHandle.addEventListener('dblclick', () => api.send('splitRatio', 0.5));
 new ResizeObserver(() => { if (state.split) renderSplit(); }).observe(frame);
+
+// ---------------------------------------------------------------------------
+// Update ready: a pill in the toolbar restarts into the new version
+// ---------------------------------------------------------------------------
+
+const updateBtn = $('#update-btn');
+updateBtn.addEventListener('click', () => api.send('installUpdate'));
+function renderUpdate() {
+  const u = state.update;
+  updateBtn.hidden = !u;
+  if (u) {
+    updateBtn.textContent = 'Update';
+    updateBtn.title = `Waypoint ${u.version} is ready. Click to restart into it (your tabs come back).`;
+  }
+}

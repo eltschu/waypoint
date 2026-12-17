@@ -112,6 +112,7 @@ function render() {
   }
 
   renderAccount();
+  renderUpdates();
 }
 
 function timeAgo(t) {
@@ -221,3 +222,39 @@ document.querySelectorAll('main section').forEach((s) => observer.observe(s));
   render();
   if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
 })();
+
+// ---------- Updates ----------
+function renderUpdates() {
+  const u = data.update || { status: 'dev' };
+  $('#version-label').textContent = `Waypoint ${data.version}`;
+  const text = {
+    dev: 'Running from source: updates come from git instead.',
+    idle: 'Waypoint checks GitHub for new versions and installs them when you restart.',
+    checking: 'Checking for updates…',
+    current: 'You’re on the latest version.',
+    downloading: `Downloading ${u.version || 'the update'}… ${u.percent || 0}%`,
+    ready: `Waypoint ${u.version} is ready. Restart to finish updating.`,
+    error: u.message || 'Couldn’t check for updates right now.',
+  }[u.status] || '';
+  $('#update-status').textContent = text;
+  $('#update-install').hidden = u.status !== 'ready';
+  $('#update-check').hidden = u.status === 'ready' || u.status === 'dev';
+  $('#update-check').disabled = u.status === 'checking' || u.status === 'downloading';
+}
+async function updateAction(action) {
+  const r = await post('update', { action });
+  data.update = r.update;
+  renderUpdates();
+}
+$('#update-check').addEventListener('click', async () => {
+  await updateAction('check');
+  // Follow along while it checks or downloads.
+  const poll = setInterval(async () => {
+    const d = await fetch('data.json').then((r) => r.json());
+    data.update = d.update;
+    renderUpdates();
+    if (!['checking', 'downloading'].includes(d.update?.status)) clearInterval(poll);
+  }, 1000);
+});
+$('#update-install').addEventListener('click', () => updateAction('install'));
+$('#update-releases').addEventListener('click', () => updateAction('releases'));

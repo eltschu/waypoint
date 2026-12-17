@@ -3,7 +3,31 @@
 A desktop web browser for Windows with its own look: the whole window is one field
 of colour, pages float on it as cards, and everything moves. Built on Electron (Chromium).
 
-## Install
+## Download
+
+**[⬇ Download Waypoint for Windows](https://github.com/eltschu/waypoint/releases/latest)**: grab
+`Waypoint-Setup-<version>.exe` from the latest release and run it. No admin rights needed.
+
+Waypoint keeps itself up to date: it checks this repo's releases in the background, downloads
+new versions, and installs them the next time you restart it (or right away from the
+**Update** button that appears in the toolbar).
+
+> Windows may say "Windows protected your PC" because the installer isn't code-signed.
+> Click **More info → Run anyway**.
+
+## Publish a new version
+
+Bump `version` in `package.json`, commit, then tag and push:
+
+```powershell
+git tag v1.2.0
+git push origin main --tags
+```
+
+GitHub Actions builds the installer and publishes the release; every installed Waypoint
+picks it up.
+
+## Build it yourself
 
 ```powershell
 npm install

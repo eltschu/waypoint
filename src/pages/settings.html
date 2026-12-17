@@ -27,6 +27,7 @@
       <a href="#performance">Performance</a>
       <a href="#claude">Claude</a>
       <a href="#account">Account &amp; sync</a>
+      <a href="#updates">About &amp; updates</a>
     </nav>
 
     <main>
@@ -171,6 +172,21 @@
             <button class="ghost" id="sign-out" type="button">Sign out</button>
           </div>
           <p class="sub folder-note" id="account-folder"></p>
+        </div>
+      </section>
+
+      <section id="updates">
+        <h2>About &amp; updates</h2>
+        <div class="row">
+          <div><div class="label" id="version-label">Waypoint</div><p class="sub" id="update-status">Waypoint checks GitHub for new versions and installs them when you restart.</p></div>
+          <div class="update-actions">
+            <button class="ghost" id="update-check" type="button">Check now</button>
+            <button class="primary" id="update-install" type="button" hidden>Restart to update</button>
+          </div>
+        </div>
+        <div class="row">
+          <div><div class="label">Download Waypoint</div><p class="sub">Get the installer for another computer, or see what changed in each version.</p></div>
+          <button class="ghost" id="update-releases" type="button">Open releases page</button>
         </div>
       </section>
 

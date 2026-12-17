@@ -813,3 +813,5 @@ body.error { background: var(--field); color: var(--ink); }
   .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }
   .settings .row { flex-wrap: wrap; }
 }
+
+.update-actions { display: flex; gap: 8px; flex: none; }

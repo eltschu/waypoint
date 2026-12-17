@@ -309,6 +309,7 @@ function snapshot() {
     theme: themeTokens(),
     topHeight: topRowHeight(),
     claudeOpen,
+    update: updateState.status === 'ready' ? { version: updateState.version } : null,
     split: splitShowing() ? { ratio: split.ratio, gap: SPLIT_GAP, side: split.ids[0] === activeId ? 'left' : 'right', ids: split.ids } : null,
     splitIds: split ? split.ids : [],
     account: store.account ? { name: store.account.name, status: syncState.status } : null,
@@ -1250,6 +1251,50 @@ async function clearBrowsingData() {
   permissionMemory.clear();
 }
 
+// ---------------------------------------------------------------------------
+// Updates: the installed app checks the GitHub releases of eltschu/waypoint,
+// downloads a newer version in the background and installs it on restart.
+// ---------------------------------------------------------------------------
+
+const RELEASES_URL = 'https://github.com/eltschu/waypoint/releases/latest';
+let updater = null;
+let updateState = { status: 'idle' }; // idle | checking | current | downloading | ready | error | dev
+
+function setupUpdates() {
+  if (!app.isPackaged || SMOKE_DIR) { updateState = { status: 'dev' }; return; }
+  try { ({ autoUpdater: updater } = require('electron-updater')); } catch { updateState = { status: 'dev' }; return; }
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true;
+  updater.logger = null;
+  const set = (next) => { updateState = { ...next, checked: Date.now() }; pushState(); };
+  updater.on('checking-for-update', () => set({ status: 'checking' }));
+  updater.on('update-not-available', () => set({ status: 'current' }));
+  updater.on('update-available', (info) => set({ status: 'downloading', version: info.version, percent: 0 }));
+  updater.on('download-progress', (p) => set({ status: 'downloading', version: updateState.version, percent: Math.round(p.percent || 0) }));
+  updater.on('update-downloaded', (info) => set({ status: 'ready', version: info.version }));
+  updater.on('error', (err) => set({ status: 'error', message: friendlyUpdateError(err) }));
+  setTimeout(checkForUpdates, 8000);
+  setInterval(checkForUpdates, 4 * 60 * 60 * 1000);
+}
+
+function friendlyUpdateError(err) {
+  const m = String(err?.message || err || '');
+  if (/ENOTFOUND|ETIMEDOUT|ECONNRESET|net::ERR/i.test(m)) return 'Couldn’t reach GitHub. Waypoint will try again later.';
+  if (/404|No published versions|Cannot find latest/i.test(m)) return 'No releases published yet.';
+  return 'Couldn’t check for updates right now.';
+}
+
+function checkForUpdates() {
+  if (!updater || ['checking', 'downloading', 'ready'].includes(updateState.status)) return;
+  updater.checkForUpdates().catch((err) => { updateState = { status: 'error', message: friendlyUpdateError(err), checked: Date.now() }; pushState(); });
+}
+
+function installUpdate() {
+  if (updateState.status !== 'ready' || !updater) return;
+  if (win && !win.isDestroyed()) win.close(); // saves the session first
+  setImmediate(() => updater.quitAndInstall(true, true));
+}
+
 function showAbout() {
   dialog.showMessageBox(win, {
     type: 'info',
@@ -1302,6 +1347,9 @@ function showAppMenu() {
     { type: 'separator' },
     { label: 'Settings', accelerator: 'Ctrl+,', click: openSettings },
     { label: store.account ? `Account: ${store.account.name}` : 'Sign in to sync…', click: () => openSettings('account') },
+    updateState.status === 'ready'
+      ? { label: `Restart to update to ${updateState.version}`, click: installUpdate }
+      : { label: 'Check for updates', enabled: !!updater, click: () => { checkForUpdates(); openSettings('updates'); } },
     { label: `About ${APP_NAME}`, click: showAbout },
     { label: 'Exit', click: () => win.close() },
   ]).popup({ window: win });
@@ -1564,6 +1612,7 @@ const commands = {
   settings: (section) => openSettings(section),
   darkWeb: () => toggleDarkWeb(),
   shieldMenu: () => showShieldMenu(),
+  installUpdate: () => installUpdate(),
   splitWith: (id) => splitWith(id),
   sleepOthers: () => sleepIdleTabs(true),
   splitNew: () => splitWithNewTab(),
@@ -1649,6 +1698,8 @@ function pageData(host) {
       hasWallpaperFile: !!(store.wallpaperFile && fs.existsSync(store.wallpaperFile)),
       account: accountStatus(),
       version: app.getVersion(),
+      update: updateState,
+      releasesUrl: RELEASES_URL,
     };
   }
   return {};
@@ -1674,6 +1725,12 @@ async function handleSettingsPost(u, request) {
         const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Choose your sync folder', properties: ['openDirectory'] });
         return Response.json({ folder: canceled ? '' : filePaths[0] || '' });
       }
+    }
+    if (u.pathname === '/update') {
+      if (body.action === 'check') checkForUpdates();
+      if (body.action === 'install') installUpdate();
+      if (body.action === 'releases') shell.openExternal(RELEASES_URL);
+      return Response.json({ update: updateState, version: app.getVersion() });
     }
   } catch (err) {
     return Response.json({ error: err.message }, { status: 400 });
@@ -1927,6 +1984,7 @@ app.whenReady().then(() => {
   setupSession(session.defaultSession);
   createWindow();
   setTimeout(runSync, 2000); // each is a no-op until you sign in
+  setupUpdates();
   setInterval(runSync, 2 * 60 * 1000);
 });
 
