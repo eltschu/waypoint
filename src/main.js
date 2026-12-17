@@ -324,6 +324,7 @@ function snapshot() {
       private: !!t.private,
       logins: tabOrigin(t) ? loginsFor(tabOrigin(t)).length : 0,
       tor: t.private && store.tor ? torState.status : null,
+      torProgress: torState.progress || 0,
       maxPrivacy: settings().maxPrivacy,
     };
   }
@@ -602,11 +603,94 @@ function setWebRtcPolicy(t) {
 // Tor for private tabs: uses Tor running on this PC (Tor Browser or the Tor service).
 // ---------------------------------------------------------------------------
 
-let torState = { status: 'off', port: 0 }; // off | checking | on | missing
+let torState = { status: 'off', port: 0 }; // off | checking | starting | on | missing
+
+// Waypoint's own Tor: the Tor Project's engine, shipped in resources/tor and started hidden
+// when a Tor tab needs it (unless Tor Browser or the Tor service is already running).
+const ownTor = { proc: null, port: 0, progress: 0 };
+
+function torEngine() {
+  const base = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', 'build');
+  const exe = path.join(base, 'tor', 'tor', 'tor.exe');
+  return fs.existsSync(exe) ? exe : null;
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = require('node:net').createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => { const { port } = srv.address(); srv.close(() => resolve(port)); });
+  });
+}
+
+function updateOwnTorState() {
+  if (!torState.own) return;
+  torState = { ...torState, status: ownTor.progress >= 100 ? 'on' : 'starting', progress: ownTor.progress };
+  pushState();
+}
+
+async function startOwnTor() {
+  if (ownTor.proc) return ownTor.port;
+  const exe = torEngine();
+  if (!exe) return 0;
+  const root = path.dirname(path.dirname(exe));
+  const port = await freePort();
+  const dataDir = path.join(app.getPath('userData'), 'tor');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const { spawn } = require('node:child_process');
+  const proc = spawn(exe, [
+    '--SocksPort', `127.0.0.1:${port}`,
+    '--DataDirectory', dataDir,
+    '--GeoIPFile', path.join(root, 'data', 'geoip'),
+    '--GeoIPv6File', path.join(root, 'data', 'geoip6'),
+    '--ClientOnly', '1',
+    '--AvoidDiskWrites', '1',
+    '--Log', 'notice stdout',
+    '__OwningControllerProcess', String(process.pid), // Tor quits if Waypoint ever dies
+  ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  ownTor.proc = proc;
+  ownTor.port = port;
+  ownTor.progress = 0;
+  const listening = new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), 20000);
+    let buf = '';
+    proc.stdout.on('data', (d) => {
+      buf += d;
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const line of lines) {
+        if (/Opened Socks listener/i.test(line)) { clearTimeout(timer); resolve(true); }
+        const m = line.match(/Bootstrapped (\d+)%/);
+        if (m) { ownTor.progress = Number(m[1]); updateOwnTorState(); }
+      }
+    });
+    proc.once('error', () => { clearTimeout(timer); resolve(false); });
+    proc.once('exit', () => { clearTimeout(timer); resolve(false); });
+  });
+  proc.once('exit', () => {
+    if (ownTor.proc !== proc) return;
+    ownTor.proc = null;
+    ownTor.port = 0;
+    ownTor.progress = 0;
+    if (store.tor && torState.own) { torState = { ...torState, status: 'missing' }; pushState(); }
+  });
+  if (!(await listening)) { stopOwnTor(); return 0; }
+  return port;
+}
+
+function stopOwnTor() {
+  const p = ownTor.proc;
+  ownTor.proc = null;
+  ownTor.port = 0;
+  ownTor.progress = 0;
+  if (p && p.exitCode == null) p.kill();
+}
+app.on('will-quit', stopOwnTor);
 
 async function applyTor() {
   const ses = privateSes;
   if (!store.tor) {
+    stopOwnTor();
     torState = { status: 'off', port: 0 };
     if (ses) { await ses.setProxy({ mode: 'direct' }); await ses.closeAllConnections(); }
     pushState();
@@ -616,12 +700,17 @@ async function applyTor() {
   if (ses) await ses.setProxy({ proxyRules: `socks5://127.0.0.1:${torState.port || 9150}` });
   torState = { ...torState, status: 'checking' };
   pushState();
-  const port = await privacy.findTor();
+  // Tor Browser or the Tor service already running? Use it. Otherwise start our own.
+  let port = ownTor.proc ? 0 : await privacy.findTor();
+  let own = false;
+  if (!port) { port = await startOwnTor(); own = !!port; }
   if (ses) {
     await ses.setProxy({ proxyRules: `socks5://127.0.0.1:${port || 9150}` });
     await ses.closeAllConnections();
   }
-  torState = { status: port ? 'on' : 'missing', port };
+  torState = own
+    ? { status: ownTor.progress >= 100 ? 'on' : 'starting', port, own: true, progress: ownTor.progress }
+    : { status: port ? 'on' : 'missing', port, own: false, progress: port ? 100 : 0 };
   pushState();
   return torState;
 }
@@ -643,7 +732,7 @@ async function openOnion(url) {
       type: 'question',
       title: 'Open with Tor',
       message: 'Sites ending in .onion only work through Tor',
-      detail: 'Waypoint can open them in a private tab that goes through Tor. Tor needs to be running on this PC: keep Tor Browser open, or run the Tor service.',
+      detail: 'Waypoint can open them in a private tab that goes through its built-in Tor. Connecting takes a few seconds the first time.',
       buttons: ['Turn on Tor and open', 'Cancel'],
       defaultId: 0,
       cancelId: 1,
@@ -2125,6 +2214,7 @@ const commands = {
   passwords: () => openPasswords(),
   newPrivateTab: () => newPrivateTab(),
   toggleTor: () => setTor(!store.tor),
+  torTab: async () => { if (!store.tor) await setTor(true); newPrivateTab(); },
   installUpdate: () => installUpdate(),
   splitWith: (id) => splitWith(id),
   sleepOthers: () => sleepIdleTabs(true),
@@ -2935,6 +3025,27 @@ async function runSmokeTest(outDir) {
       if (listening) socks.close();
     }
     server.close();
+
+    // ---------- Waypoint's own Tor, on the real Tor network ----------
+    if (torEngine()) {
+      const t0 = Date.now();
+      await setTor(true); // nothing on 9150/9050 now, so the built-in engine starts
+      report.ownTor = { startedOwn: !!torState.own, firstStatus: torState.status, port: torState.port };
+      for (let i = 0; i < 120 && ownTor.progress < 100; i++) await wait(1000);
+      report.ownTor.bootstrapped = ownTor.progress;
+      report.ownTor.seconds = Math.round((Date.now() - t0) / 1000);
+      const tt = newPrivateTab('https://check.torproject.org/api/ip');
+      await settle();
+      await wait(2000);
+      report.ownTor.check = await tt.wc.executeJavaScript('document.body.innerText').catch((e) => String(e));
+      report.ownTor.chip = await uiJs(`document.querySelector('#private-chip .t').textContent`);
+      report.ownTor.torButton = await uiJs(`!!document.getElementById('tor-btn').querySelector('svg')`);
+      closeTab(tt.id);
+      await setTor(false);
+      report.ownTor.stopped = !ownTor.proc;
+    } else {
+      report.ownTor = { skipped: 'no engine in build/tor' };
+    }
 
     // ---------- Password manager, against a local sign-in page ----------
     {

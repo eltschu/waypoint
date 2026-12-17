@@ -103,9 +103,9 @@ async function load() {
     const tor = data.tor || 'off';
     line.dataset.state = tor;
     line.textContent = tor === 'on' ? 'Going through Tor: sites can’t see your IP address, and .onion addresses work.'
-      : tor === 'missing' ? 'Tor is turned on but isn’t running on this PC. Open Tor Browser or start the Tor service, then reload.'
-      : tor === 'checking' ? 'Connecting to Tor…'
-      : 'Want to hide your IP address too? Turn on Tor for private tabs in Settings › Privacy.';
+      : tor === 'missing' ? 'Tor couldn’t start. Turn Tor off and on again in Settings › Privacy.'
+      : tor === 'checking' || tor === 'starting' ? 'Connecting to the Tor network… pages load once it’s ready.'
+      : 'Want to hide your IP address too? Click the onion button in the toolbar for a Tor tab.';
   }
 
   const devices = document.getElementById('devices');

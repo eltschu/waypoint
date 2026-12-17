@@ -292,8 +292,9 @@ function renderTor() {
   const status = $('#tor-status');
   status.classList.toggle('bad', t.on && t.status === 'missing');
   status.textContent = !t.on ? ''
-    : t.status === 'on' ? `Connected: Tor is running on this PC (port ${t.port}).`
-    : t.status === 'missing' ? 'Tor isn’t running on this PC, so private tabs can’t load pages. Open Tor Browser, then come back here.'
+    : t.status === 'on' ? (t.own ? 'Connected through Waypoint’s built-in Tor.' : `Connected through Tor already running on this PC (port ${t.port}).`)
+    : t.status === 'starting' ? `Connecting to the Tor network… ${t.progress || 0}%`
+    : t.status === 'missing' ? 'Tor couldn’t start, so private tabs can’t load pages. Turn this off and on again, or open Tor Browser.'
     : t.status === 'checking' ? 'Looking for Tor…' : '';
   $('#tor-get').hidden = !(t.on && t.status === 'missing');
 }
@@ -307,7 +308,7 @@ $('#tor-get').addEventListener('click', () => post('tor', { action: 'download' }
 $('#open-private').addEventListener('click', () => post('tor', { action: 'private' }));
 // Coming back to this tab after starting Tor Browser: look again.
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState !== 'visible' || !data.tor?.on || data.tor.status === 'on') return;
+  if (document.visibilityState !== 'visible' || !data.tor?.on || ['on', 'starting'].includes(data.tor.status)) return;
   data.tor = (await post('tor', { action: 'check' })).tor;
   renderTor();
 });
@@ -350,3 +351,9 @@ $('#import-run').addEventListener('click', async () => {
     run.disabled = false;
   }
 });
+
+setInterval(async () => {
+  if (!data.tor?.on || data.tor.status !== 'starting') return;
+  const d = await fetch('data.json').then((r) => r.json()).catch(() => null);
+  if (d?.tor) { data.tor = d.tor; renderTor(); }
+}, 1000);

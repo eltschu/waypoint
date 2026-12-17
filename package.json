@@ -1,14 +1,15 @@
 {
   "name": "waypoint-browser",
   "productName": "Waypoint",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "A tabbed desktop web browser built on Electron",
   "main": "src/main.js",
   "scripts": {
     "postinstall": "install-electron",
     "start": "electron .",
-    "dist": "electron-builder --win nsis",
-    "pack": "electron-builder --win dir"
+    "dist": "node scripts/fetch-tor.js && electron-builder --win",
+    "pack": "electron-builder --win dir",
+    "fetch-tor": "node scripts/fetch-tor.js"
   },
   "license": "MIT",
   "devDependencies": {
@@ -61,7 +62,17 @@
     ],
     "portable": {
       "artifactName": "Waypoint-Portable-${version}.${ext}"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "build/tor",
+        "to": "tor",
+        "filter": [
+          "**/*",
+          "!VERSION"
+        ]
+      }
+    ]
   },
   "dependencies": {
     "electron-updater": "^6.8.11"

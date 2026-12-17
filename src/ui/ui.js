@@ -760,6 +760,7 @@ function paletteActions() {
     a('New tab', 'plus', () => api.send('newTab'), { keys: 'Ctrl+T' }),
     a('Passwords', 'key', () => api.send('passwords'), { words: 'password manager logins saved keys vault' }),
     web && a('Saved passwords for this site', 'key', () => api.send('passwordMenu'), { words: 'login fill password' }),
+    a('New Tor tab', 'onion', () => api.send('torTab'), { words: 'onion dark web anonymous private ip' }),
     a('New private tab', 'mask', () => api.send('newPrivateTab'), { keys: 'Ctrl+Shift+N', words: 'incognito private secret hidden' }),
     a(state.nav?.tor && state.nav.tor !== 'off' ? 'Turn off Tor for private tabs' : 'Tor for private tabs', 'onion', () => api.send('toggleTor'), { words: 'onion dark web anonymous ip hide' }),
     a(s.maxPrivacy ? 'Turn off maximum privacy' : 'Maximum privacy', 'shield', () => api.send('setSetting', { maxPrivacy: !s.maxPrivacy }), { words: 'privacy cookies tracking https strict' }),
@@ -1060,17 +1061,19 @@ function renderPrivate() {
   document.body.classList.toggle('private-active', !!n.private);
   if (!n.private) return;
   const tor = n.tor;
-  const key = tor || 'private';
+  const key = `${tor || 'private'}${tor === 'starting' ? n.torProgress : ''}`;
   if (privateChip.dataset.key === key) return;
   privateChip.dataset.key = key;
   privateChip.classList.toggle('tor', !!tor);
   privateChip.classList.toggle('warn', tor === 'missing');
   privateChip.querySelector('.ico').innerHTML = icon(tor ? 'onion' : 'mask');
-  privateChip.querySelector('.t').textContent = !tor ? 'Private' : tor === 'on' ? 'Tor' : tor === 'missing' ? 'Tor isn’t running' : 'Connecting to Tor…';
+  privateChip.querySelector('.t').textContent = !tor ? 'Private' : tor === 'on' ? 'Tor' : tor === 'missing' ? 'Tor isn’t running'
+    : tor === 'starting' ? `Connecting to Tor… ${n.torProgress || 0}%` : 'Connecting to Tor…';
   privateChip.title = !tor
     ? 'Private tab: Waypoint won’t keep history, cookies or site data from it after you close it.'
     : tor === 'on' ? 'Private tab going through Tor. Sites can’t see your IP address, and .onion sites work.'
-    : tor === 'missing' ? 'Tor isn’t running on this PC, so this private tab can’t load pages. Open Tor Browser (or start the Tor service), then reload.'
+    : tor === 'missing' ? 'Tor couldn’t start, so this private tab can’t load pages. Turn Tor off and on again in Settings › Privacy.'
+    : tor === 'starting' ? 'Waypoint’s built-in Tor is connecting to the Tor network. Pages load once it’s ready.'
     : 'Looking for Tor on this PC…';
 }
 
@@ -1086,3 +1089,8 @@ function renderKeys() {
   keysBtn.hidden = !n;
   keysBtn.title = n === 1 ? 'A password is saved for this site' : `${n} passwords are saved for this site`;
 }
+
+// One click: a private tab through Tor.
+const torBtn = $('#tor-btn');
+torBtn.innerHTML = icon('onion');
+torBtn.addEventListener('click', () => api.send('torTab'));
