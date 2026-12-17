@@ -21,6 +21,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Fetch the Tor engine (checked against the Tor Project's signature)
+        shell: bash
+        run: node scripts/fetch-tor.js
+        env:
+          TOR_REQUIRE_GPG: '1'
       - name: Build and publish
         run: npx electron-builder --win --publish always
         env:

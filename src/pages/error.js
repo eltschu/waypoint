@@ -16,9 +16,11 @@ let detail = `Something went wrong while loading ${host}.`;
 let danger = false;
 
 const tor = params.get('tor');
-if (tor && tor !== 'on' && (n === -130 || n === -102 || n === -118)) {
-  headline = 'Tor isn’t running';
-  detail = 'This private tab goes through Tor, and Waypoint can’t find Tor on this PC. Open Tor Browser (or start the Tor service), then try again. You can turn Tor off in Settings › Privacy.';
+if (tor && tor !== 'on' && (n === -130 || n === -102 || n === -118 || n === -324 || n === -15)) {
+  headline = tor === 'starting' || tor === 'checking' ? 'Tor is still connecting' : 'Tor isn’t running';
+  detail = tor === 'starting' || tor === 'checking'
+    ? 'Waypoint’s built-in Tor is still connecting to the Tor network. Try again in a few seconds.'
+    : 'This private tab goes through Tor, and Tor couldn’t start. Turn Tor off and on again in Settings › Privacy, then try again.';
 } else if (tor && n === -105) {
   headline = UNREACHABLE;
   detail = `${host} couldn’t be found on the Tor network. Onion addresses change often; check that this one is current.`;
