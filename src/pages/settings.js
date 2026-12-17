@@ -113,6 +113,8 @@ function render() {
 
   renderAccount();
   renderUpdates();
+  renderTor();
+  renderImport();
 }
 
 function timeAgo(t) {
@@ -138,6 +140,20 @@ function renderAccount() {
   $('#account-status').textContent = a.status === 'error' ? a.message : `Synced ${timeAgo(a.lastSync)}`;
   $('#account-status').classList.toggle('bad', a.status === 'error');
   $('#account-folder').textContent = `Stored encrypted in ${a.folder}`;
+  for (const box of document.querySelectorAll('#sync-what input')) box.checked = a.what?.[box.value] !== false;
+  const list = $('#device-list');
+  const rows = [{ name: `${a.deviceName} (this computer)`, updated: a.lastSync, tabs: null }, ...(a.devices || [])];
+  list.replaceChildren(...rows.map((d) => {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = d.name;
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    meta.textContent = [d.updated ? `synced ${timeAgo(d.updated)}` : 'not synced yet', d.tabs ? `${d.tabs} open tab${d.tabs === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+    li.append(name, meta);
+    return li;
+  }));
 }
 
 // ---------- Events ----------
@@ -258,3 +274,78 @@ $('#update-check').addEventListener('click', async () => {
 });
 $('#update-install').addEventListener('click', () => updateAction('install'));
 $('#update-releases').addEventListener('click', () => updateAction('releases'));
+
+// ---------- What syncs ----------
+for (const box of document.querySelectorAll('#sync-what input')) {
+  box.addEventListener('change', async () => {
+    const what = {};
+    for (const b of document.querySelectorAll('#sync-what input')) what[b.value] = b.checked;
+    try { data.account = await post('account', { action: 'what', what }); renderAccount(); } catch (err) { box.checked = !box.checked; alert(err.message); }
+  });
+}
+
+// ---------- Private tabs & Tor ----------
+function renderTor() {
+  const t = data.tor || { on: false, status: 'off' };
+  $('#tor-switch').checked = !!t.on;
+  const status = $('#tor-status');
+  status.classList.toggle('bad', t.on && t.status === 'missing');
+  status.textContent = !t.on ? ''
+    : t.status === 'on' ? `Connected: Tor is running on this PC (port ${t.port}).`
+    : t.status === 'missing' ? 'Tor isn’t running on this PC, so private tabs can’t load pages. Open Tor Browser, then come back here.'
+    : t.status === 'checking' ? 'Looking for Tor…' : '';
+  $('#tor-get').hidden = !(t.on && t.status === 'missing');
+}
+$('#tor-switch').addEventListener('change', async (e) => {
+  data.tor = { ...(data.tor || {}), on: e.target.checked, status: e.target.checked ? 'checking' : 'off' };
+  renderTor();
+  data.tor = (await post('tor', { action: 'set', on: e.target.checked })).tor;
+  renderTor();
+});
+$('#tor-get').addEventListener('click', () => post('tor', { action: 'download' }));
+$('#open-private').addEventListener('click', () => post('tor', { action: 'private' }));
+// Coming back to this tab after starting Tor Browser: look again.
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !data.tor?.on || data.tor.status === 'on') return;
+  data.tor = (await post('tor', { action: 'check' })).tor;
+  renderTor();
+});
+
+// ---------- Import ----------
+function renderImport() {
+  const sources = data.importSources || [];
+  const select = $('#import-source');
+  const keep = select.value;
+  select.replaceChildren(...sources.map((s) => new Option(s.label, s.id)));
+  if (sources.some((s) => s.id === keep)) select.value = keep;
+  $('#import-form').hidden = !sources.length;
+  if (!sources.length) $('#import-result').textContent = 'No Edge, Chrome or Brave profiles found on this PC.';
+}
+$('#import-run').addEventListener('click', async () => {
+  const run = $('#import-run');
+  const result = $('#import-result');
+  const bookmarks = $('#import-bookmarks').checked;
+  const history = $('#import-history').checked;
+  if (!bookmarks && !history) { result.textContent = 'Choose bookmarks, history, or both.'; return; }
+  run.disabled = true;
+  result.classList.remove('bad');
+  result.textContent = 'Importing…';
+  try {
+    const r = await post('import', { id: $('#import-source').value, bookmarks, history });
+    const parts = [];
+    if (bookmarks) parts.push(`${r.bookmarks.toLocaleString()} bookmark${r.bookmarks === 1 ? '' : 's'}`);
+    if (history) parts.push(`${r.history.toLocaleString()} history entr${r.history === 1 ? 'y' : 'ies'}`);
+    result.textContent = r.bookmarks + r.history
+      ? `Imported ${parts.join(' and ')} from ${r.from}.`
+      : `Everything from ${r.from} is already in Waypoint.`;
+    if (r.historyError) {
+      result.textContent = `Imported ${parts[0]} from ${r.from}. History wasn’t imported: ${r.historyError}`;
+      result.classList.add('bad');
+    }
+  } catch (err) {
+    result.classList.add('bad');
+    result.textContent = err.message;
+  } finally {
+    run.disabled = false;
+  }
+});

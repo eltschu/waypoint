@@ -12,6 +12,9 @@ const { search: webSearch } = require('./search');
 const theme = require('./theme');
 const sync = require('./sync');
 const blocker = require('./blocker');
+const privacy = require('./privacy');
+const importer = require('./importer');
+const crypto = require('node:crypto');
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -67,6 +70,8 @@ const DEFAULT_SETTINGS = {
   mode: 'system', // light | dark | system
   darkWeb: false, // dark mode for every website, not just Waypoint
   blockTrackers: true, // cancel requests to known ad and tracking servers
+  maxPrivacy: false, // clean links, block third-party cookies, HTTPS only, hide IP from WebRTC, send GPC
+  clearOnExit: false, // delete cookies, site data and cache when Waypoint closes
   sleepTabs: '30', // minutes a background tab waits before it sleeps: off | 15 | 30 | 60
   wallpaper: 'field', // a key of theme.WALLPAPERS
   showShortcuts: true,
@@ -131,6 +136,9 @@ function loadStore() {
     if (typeof data.wallpaperFile === 'string') store.wallpaperFile = data.wallpaperFile;
     if (data.account && typeof data.account.name === 'string') store.account = data.account;
     if (data.session && (Array.isArray(data.session.tabs) || Array.isArray(data.session.urls))) store.session = data.session;
+    if (typeof data.deviceId === 'string') store.deviceId = data.deviceId;
+    if (typeof data.tor === 'boolean') store.tor = data.tor;
+    if (Array.isArray(data.devices)) store.devices = data.devices;
     if (Array.isArray(data.trackerAllow)) store.trackerAllow = data.trackerAllow.filter((h) => typeof h === 'string').slice(0, 500);
   } catch { /* first run, or unreadable file: start fresh */ }
 }
@@ -166,6 +174,7 @@ function toUrl(input) {
   if (!s) return null;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(about|data):/i.test(s)) return s;
   if (/^(localhost|\[[0-9a-f:]+\]|\d{1,3}(\.\d{1,3}){3})(:\d+)?([/?#]|$)/i.test(s)) return `http://${s}`;
+  if (!/\s/.test(s) && /^[^/?#\s]+\.onion(:\d+)?([/?#].*)?$/i.test(s)) return `http://${s}`; // Tor encrypts onion traffic itself
   if (!/\s/.test(s) && /^[^/?#\s]+\.[a-z][a-z0-9-]{1,62}\.?(:\d+)?([/?#].*)?$/i.test(s)) return `https://${s}`;
   if (!/\s/.test(s) && /^[a-z0-9-]+:\d+([/?#].*)?$/i.test(s)) return `http://${s}`;
   return SEARCH_URL + encodeURIComponent(s);
@@ -297,6 +306,9 @@ function snapshot() {
       bookmarked: store.bookmarks.some((b) => b.url === url),
       blocked: blockedCount(t),
       blocker: !settings().blockTrackers ? 'off' : store.trackerAllow.includes(hostOf(t.wc.getURL())) ? 'allowed' : 'on',
+      private: !!t.private,
+      tor: t.private && store.tor ? torState.status : null,
+      maxPrivacy: settings().maxPrivacy,
     };
   }
   return {
@@ -313,6 +325,7 @@ function snapshot() {
     split: splitShowing() ? { ratio: split.ratio, gap: SPLIT_GAP, side: split.ids[0] === activeId ? 'left' : 'right', ids: split.ids } : null,
     splitIds: split ? split.ids : [],
     account: store.account ? { name: store.account.name, status: syncState.status } : null,
+    remoteTabs: (store.devices || []).flatMap((d) => (d.tabs || []).slice(0, 20).map((x) => ({ ...x, device: d.name }))).slice(0, 60),
     tabs: order.map((id) => {
       const tab = tabs.get(id);
       const alive = !tab.wc.isDestroyed();
@@ -324,6 +337,7 @@ function snapshot() {
         loading: tab.loading,
         unseen: !!tab.unseen,
         pinned: !!tab.pinned,
+        private: !!tab.private,
         sleeping: !!tab.sleeping,
         audible: alive && tab.wc.isCurrentlyAudible(),
         muted: alive && tab.wc.isAudioMuted(),
@@ -531,11 +545,105 @@ function showPanelMenu(wc, p) {
 
 const TAB_PREFERENCES = { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true };
 
-function createTab(url = NEWTAB_URL, { activate = true, index, adopt, pinned } = {}) {
+// ---------------------------------------------------------------------------
+// Private tabs share one in-memory session: cookies, storage and cache never touch
+// the disk, and they are wiped when the last private tab closes. With Tor turned on,
+// that session goes through Tor.
+// ---------------------------------------------------------------------------
+
+const PRIVATE_NEWTAB_URL = `${NEWTAB_URL}?private`;
+let privateSes = null;
+let privateReady = Promise.resolve();
+
+function privateSession() {
+  if (privateSes) return privateSes;
+  privateSes = session.fromPartition('waypoint-private'); // no "persist:" prefix: memory only
+  privateSes.protocol.handle('waypoint', handleInternal);
+  setupSession(privateSes);
+  privateReady = applyTor();
+  return privateSes;
+}
+
+const tabPrefs = (priv) => (priv ? { ...TAB_PREFERENCES, session: privateSession() } : TAB_PREFERENCES);
+
+function wipePrivateIfDone() {
+  if (!privateSes || [...tabs.values()].some((t) => t.private)) return;
+  privateSes.clearStorageData().catch(() => {});
+  privateSes.clearCache().catch(() => {});
+  privateSes.clearAuthCache().catch(() => {});
+}
+
+const newPrivateTab = (url) => createTab(url || PRIVATE_NEWTAB_URL, { private: true, index: activeId == null ? undefined : order.indexOf(activeId) + 1 });
+
+function setWebRtcPolicy(t) {
+  if (t.wc.isDestroyed()) return;
+  // Stops scripts finding your real IP address through WebRTC (video-call plumbing).
+  t.wc.setWebRTCIPHandlingPolicy(t.private || settings().maxPrivacy ? 'disable_non_proxied_udp' : 'default');
+}
+
+// ---------------------------------------------------------------------------
+// Tor for private tabs: uses Tor running on this PC (Tor Browser or the Tor service).
+// ---------------------------------------------------------------------------
+
+let torState = { status: 'off', port: 0 }; // off | checking | on | missing
+
+async function applyTor() {
+  const ses = privateSes;
+  if (!store.tor) {
+    torState = { status: 'off', port: 0 };
+    if (ses) { await ses.setProxy({ mode: 'direct' }); await ses.closeAllConnections(); }
+    pushState();
+    return torState;
+  }
+  // Fail closed: private tabs point at Tor before we know it's there, so nothing leaks around it.
+  if (ses) await ses.setProxy({ proxyRules: `socks5://127.0.0.1:${torState.port || 9150}` });
+  torState = { ...torState, status: 'checking' };
+  pushState();
+  const port = await privacy.findTor();
+  if (ses) {
+    await ses.setProxy({ proxyRules: `socks5://127.0.0.1:${port || 9150}` });
+    await ses.closeAllConnections();
+  }
+  torState = { status: port ? 'on' : 'missing', port };
+  pushState();
+  return torState;
+}
+
+async function setTor(on) {
+  store.tor = !!on;
+  saveSoon();
+  privateReady = applyTor();
+  const st = await privateReady;
+  for (const t of tabs.values()) {
+    if (t.private && !t.sleeping && /^https?:/.test(t.wc.getURL())) t.wc.reload();
+  }
+  return st;
+}
+
+async function openOnion(url) {
+  if (!store.tor) {
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question',
+      title: 'Open with Tor',
+      message: 'Sites ending in .onion only work through Tor',
+      detail: 'Waypoint can open them in a private tab that goes through Tor. Tor needs to be running on this PC: keep Tor Browser open, or run the Tor service.',
+      buttons: ['Turn on Tor and open', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response !== 0) return;
+    await setTor(true);
+  }
+  newPrivateTab(url);
+}
+
+function createTab(url = NEWTAB_URL, { activate = true, index, adopt, pinned, private: priv } = {}) {
   const id = nextTabId++;
+  if (priv && (!url || url === NEWTAB_URL)) url = PRIVATE_NEWTAB_URL;
+  if (priv && store.tor && torState.status === 'missing') privateReady = applyTor(); // maybe it's running now
   const view = adopt
     ? new WebContentsView({ webContents: adopt })
-    : new WebContentsView({ webPreferences: TAB_PREFERENCES });
+    : new WebContentsView({ webPreferences: tabPrefs(priv) });
   view.setBackgroundColor(isNewTab(url) ? themeTokens().field : themeTokens().surface);
   view.setVisible(false);
   setRadius(view, pageRadius());
@@ -543,7 +651,7 @@ function createTab(url = NEWTAB_URL, { activate = true, index, adopt, pinned } =
   restack(); // loader, Claude and an open dropdown stay above pages
 
   const tab = { id, view, wc: view.webContents, url: url || '', title: '', favicon: null,
-    loading: !!adopt, blank: !url?.startsWith('waypoint:'), pinned: !!pinned, historyEntry: null };
+    loading: !!adopt, blank: !url?.startsWith('waypoint:'), pinned: !!pinned, historyEntry: null, private: !!priv };
   tabs.set(id, tab);
   const firstUnpinned = order.findIndex((x) => !tabs.get(x).pinned);
   const pinnedCount = firstUnpinned < 0 ? order.length : firstUnpinned;
@@ -551,7 +659,10 @@ function createTab(url = NEWTAB_URL, { activate = true, index, adopt, pinned } =
   at = tab.pinned ? Math.min(at, pinnedCount) : Math.max(at, pinnedCount);
   order.splice(at, 0, id);
   wireTab(tab);
-  if (!adopt) tab.wc.loadURL(url).catch(() => { /* reported through did-fail-load */ });
+  if (!adopt) {
+    const go = () => { if (!tab.wc.isDestroyed()) tab.wc.loadURL(url).catch(() => { /* reported through did-fail-load */ }); };
+    if (priv) privateReady.then(go, go); else go(); // a private tab waits until Tor is wired up
+  }
 
   if (activate || activeId == null) activateTab(id);
   else pushState();
@@ -622,7 +733,7 @@ function wakeTab(t) {
   // so the tab gets a fresh page and the old placeholder is closed.
   const old = t.view;
   const muted = !old.webContents.isDestroyed() && old.webContents.isAudioMuted();
-  const view = new WebContentsView({ webPreferences: TAB_PREFERENCES });
+  const view = new WebContentsView({ webPreferences: tabPrefs(t.private) });
   view.setBackgroundColor(themeTokens().surface);
   view.setVisible(old.getVisible());
   view.setBounds(old.getBounds());
@@ -741,7 +852,7 @@ function closeTab(id) {
   const t = tabs.get(id);
   if (!t) return;
   const index = order.indexOf(id);
-  if (!isNewTab(t.url)) {
+  if (!isNewTab(t.url) && !t.private) {
     closedTabs.push({ url: restorableUrl(t), index });
     if (closedTabs.length > 25) closedTabs.shift();
   }
@@ -754,6 +865,8 @@ function closeTab(id) {
   if (lastActiveId === id) lastActiveId = null;
   order.splice(index, 1);
   tabs.delete(id);
+  if (t.private) setImmediate(wipePrivateIfDone);
+  else syncSoon(); // open tabs are part of what syncs
   if (win && !win.isDestroyed()) win.contentView.removeChildView(t.view);
   if (!t.wc.isDestroyed()) t.wc.close();
 
@@ -822,7 +935,7 @@ function zoomTab(t, direction) {
 
 function recordVisit(t, url) {
   t.historyEntry = null;
-  if (!/^https?:/i.test(url)) return;
+  if (t.private || !/^https?:/i.test(url)) return; // private tabs leave no history
   const entry = { url, title: '', favicon: null, time: Date.now() };
   store.history.push(entry);
   if (store.history.length > MAX_HISTORY) store.history.splice(0, store.history.length - MAX_HISTORY);
@@ -831,6 +944,7 @@ function recordVisit(t, url) {
 }
 
 function wireTab(t) {
+  setWebRtcPolicy(t);
   const wc = t.wc;
 
   // Links that open a new window (target=_blank, window.open, middle-click) become tabs.
@@ -839,6 +953,7 @@ function wireTab(t) {
     action: 'allow',
     createWindow: (options) => createTab(url, {
       adopt: options.webContents,
+      private: t.private,
       activate: disposition !== 'background-tab',
       index: order.indexOf(t.id) + 1,
     }).wc,
@@ -909,7 +1024,9 @@ function wireTab(t) {
   wc.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
     if (t.sleeping) return;
     if (!isMainFrame || code === -3 || url.startsWith(ERROR_URL)) return; // -3: aborted
+    if (httpsFallback(t, url)) return;
     const query = new URLSearchParams({ url, code: String(code), desc: description });
+    if (t.private && store.tor) query.set('tor', torState.status);
     wc.loadURL(`${ERROR_URL}?${query}`).catch(() => {});
   });
 
@@ -960,6 +1077,9 @@ function openFind() {
 function openUrl(input, where = 'current') {
   const url = toUrl(input);
   if (!url) return;
+  const cur = activeTab();
+  if (privacy.isOnion(url) && !(cur && cur.private && store.tor)) return void openOnion(url);
+  if (cur && cur.private && where !== 'current') return void newPrivateTab(url);
   if (where === 'background') return void createTab(url, { activate: false, index: order.indexOf(activeId) + 1 });
   if (where === 'foreground') return void createTab(url, { index: order.indexOf(activeId) + 1 });
   const t = activeTab();
@@ -996,6 +1116,7 @@ function toggleBookmarksBar() {
 // ---------------------------------------------------------------------------
 
 function updateSettings(patch, { fromSync = false } = {}) {
+  if (patch && patch.maxPrivacy === true) patch = { ...patch, blockTrackers: true }; // max privacy includes the blocker
   const before = settings();
   store.settings = cleanSettings(patch, before);
   if (!fromSync) store.settingsUpdated = Date.now();
@@ -1098,6 +1219,7 @@ function applySettings(before = {}) {
   const s = settings();
   nativeTheme.themeSource = themeSourceFor(s);
   if (before.darkWeb !== s.darkWeb) for (const t of tabs.values()) applyDarkWeb(t);
+  if (before.maxPrivacy !== s.maxPrivacy) for (const t of tabs.values()) setWebRtcPolicy(t);
   applyWindowTheme();
   if (claudePanel && !s.claudeButton && claudeOpen) setClaude(false);
   layout();
@@ -1137,9 +1259,76 @@ const syncState = { status: 'off', message: '' };
 let syncKey = null;
 let syncTimer = null;
 
+const syncWhat = () => ({ bookmarks: true, history: true, settings: true, tabs: true, ...(store.account?.what || {}) });
+
+function thisDevice() {
+  if (!store.deviceId) store.deviceId = crypto.randomUUID();
+  const open = order.map((id) => tabs.get(id))
+    .filter((t) => t && !t.private)
+    .map((t) => ({ url: restorableUrl(t), title: tabTitle(t) }))
+    .filter((x) => /^https?:/i.test(x.url));
+  return { id: store.deviceId, name: os.hostname(), tabs: open };
+}
+
+function ago(time) {
+  const s = Math.round((Date.now() - time) / 1000);
+  if (s < 45) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Date(time).toLocaleDateString();
+}
+
+const menuText = (text, max = 60) => {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  return (t.length > max ? `${t.slice(0, max - 1)}…` : t).replace(/&/g, '&&');
+};
+
+function showAccountMenu() {
+  if (!win) return;
+  const a = store.account;
+  const items = [];
+  if (!a) {
+    items.push(
+      { label: 'Not signed in', enabled: false },
+      { label: 'Sign in to sync bookmarks, history, settings and tabs', enabled: false },
+      { type: 'separator' },
+      { label: 'Sign in or create account…', click: () => openSettings('account') },
+      { label: 'Import from Edge or Chrome…', click: () => openSettings('import') },
+    );
+  } else {
+    items.push(
+      { label: menuText(a.name), enabled: false },
+      { label: syncState.status === 'error' ? menuText(`Sync problem: ${syncState.message}`) : a.lastSync ? `Synced ${ago(a.lastSync)}` : 'Not synced yet', enabled: false },
+      { type: 'separator' },
+      { label: 'Sync now', click: runSync },
+    );
+    const devices = (store.devices || []).filter((d) => d.tabs && d.tabs.length);
+    if (devices.length) {
+      items.push({ type: 'separator' }, ...devices.slice(0, 6).map((d) => ({
+        label: menuText(`Tabs on ${d.name}`),
+        submenu: [
+          ...d.tabs.slice(0, 25).map((x) => ({ label: menuText(x.title || x.url), click: () => createTab(x.url) })),
+          { type: 'separator' },
+          { label: 'Open all', click: () => d.tabs.slice(0, 25).forEach((x) => createTab(x.url, { activate: false })) },
+        ],
+      })));
+    }
+    items.push(
+      { type: 'separator' },
+      { label: 'Account & sync settings', click: () => openSettings('account') },
+      { label: 'Import from Edge or Chrome…', click: () => openSettings('import') },
+      { label: 'Sign out', click: signOut },
+    );
+  }
+  Menu.buildFromTemplate(items).popup({ window: win });
+}
+
 function accountStatus() {
   const a = store.account;
   return {
+    what: syncWhat(),
+    deviceName: os.hostname(),
+    devices: (store.devices || []).map((d) => ({ name: d.name, updated: d.updated, tabs: (d.tabs || []).length })),
     signedIn: !!a,
     name: a?.name || '',
     folder: a?.folder || sync.defaultFolder(),
@@ -1158,7 +1347,7 @@ function runSync() {
     const file = sync.accountFile(a.folder, a.name);
     if (!fs.existsSync(a.folder)) throw new Error(`The sync folder isn’t available: ${a.folder}`);
     const before = JSON.stringify(settings());
-    const merged = sync.merge(store, sync.readRemote(file, syncKey));
+    const merged = sync.merge(store, sync.readRemote(file, syncKey), { what: syncWhat(), device: thisDevice() });
     sync.writeRemote(file, syncKey, merged);
     a.lastSync = Date.now();
     syncState.status = 'ok';
@@ -1314,6 +1503,7 @@ function showAppMenu() {
   Menu.buildFromTemplate([
     { label: 'Command palette…', accelerator: 'Ctrl+K', click: openPalette },
     { label: 'New tab', accelerator: 'Ctrl+T', click: () => createTab() },
+    { label: 'New private tab', accelerator: 'Ctrl+Shift+N', click: () => newPrivateTab() },
     { label: 'Reopen closed tab', accelerator: 'Ctrl+Shift+T', enabled: closedTabs.length > 0, click: reopenClosedTab },
     { type: 'separator' },
     { label: 'History', accelerator: 'Ctrl+H', click: () => createTab(HISTORY_URL) },
@@ -1408,7 +1598,8 @@ function showPageMenu(t, p) {
   const sep = { type: 'separator' };
   if (p.linkURL) {
     items.push(
-      { label: 'Open link in new tab', click: () => createTab(p.linkURL, { activate: false, index: order.indexOf(t.id) + 1 }) },
+      { label: 'Open link in new tab', click: () => createTab(p.linkURL, { activate: false, index: order.indexOf(t.id) + 1, private: t.private }) },
+      ...(t.private ? [] : [{ label: 'Open link in private tab', click: () => newPrivateTab(p.linkURL) }]),
       { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) },
       sep,
     );
@@ -1493,6 +1684,7 @@ function handleShortcut(input) {
   if (!ctrl && !alt && key === 'Escape' && claudeOpen && claudePanel?.webContents.isFocused()) return run(() => setClaude(false));
   if (ctrl && !alt) {
     if (key === 't') return run(() => (shift ? reopenClosedTab() : createTab()));
+    if (key === 'n' && shift) return run(() => newPrivateTab());
     if (key === 'w' || key === 'F4') return run(() => activeId && closeTab(activeId));
     if (key === 'Tab') return run(() => cycleTab(shift ? -1 : 1));
     if (key === 'PageDown') return run(() => cycleTab(1));
@@ -1612,6 +1804,9 @@ const commands = {
   settings: (section) => openSettings(section),
   darkWeb: () => toggleDarkWeb(),
   shieldMenu: () => showShieldMenu(),
+  accountMenu: () => showAccountMenu(),
+  newPrivateTab: () => newPrivateTab(),
+  toggleTor: () => setTor(!store.tor),
   installUpdate: () => installUpdate(),
   splitWith: (id) => splitWith(id),
   sleepOthers: () => sleepIdleTabs(true),
@@ -1687,6 +1882,9 @@ function pageData(host) {
       bookmarks, topSites, searchUrl: SEARCH_URL, searchName: SEARCH_NAME,
       wallpaper, showShortcuts: s.showShortcuts, showClock: s.showClock, greetingName: s.greetingName,
       account: store.account ? store.account.name : '',
+      tor: store.tor ? torState.status : 'off',
+      devices: (store.devices || []).filter((d) => d.tabs && d.tabs.length).slice(0, 3)
+        .map((d) => ({ name: d.name, updated: d.updated, tabs: d.tabs.slice(0, 4) })),
     };
   }
   if (host === 'history') return { history: store.history.slice(-2000).reverse() };
@@ -1700,6 +1898,8 @@ function pageData(host) {
       version: app.getVersion(),
       update: updateState,
       releasesUrl: RELEASES_URL,
+      tor: { on: !!store.tor, ...torState },
+      importSources: importer.findProfiles().map((p) => ({ id: p.id, label: p.label })),
     };
   }
   return {};
@@ -1725,6 +1925,27 @@ async function handleSettingsPost(u, request) {
         const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Choose your sync folder', properties: ['openDirectory'] });
         return Response.json({ folder: canceled ? '' : filePaths[0] || '' });
       }
+    }
+    if (u.pathname === '/account' && body.action === 'what') {
+      if (!store.account) throw new Error('Sign in first.');
+      const what = {};
+      for (const k of ['bookmarks', 'history', 'settings', 'tabs']) what[k] = body.what?.[k] !== false;
+      store.account.what = what;
+      runSync();
+      return Response.json(accountStatus());
+    }
+    if (u.pathname === '/tor') {
+      if (body.action === 'set') await setTor(!!body.on);
+      if (body.action === 'check') { privateReady = applyTor(); await privateReady; }
+      if (body.action === 'private') newPrivateTab();
+      if (body.action === 'download') createTab('https://www.torproject.org/download/');
+      return Response.json({ tor: { on: !!store.tor, ...torState } });
+    }
+    if (u.pathname === '/import') {
+      const result = importer.importProfile(store, String(body.id || ''), { bookmarks: body.bookmarks !== false, history: body.history !== false }, MAX_HISTORY);
+      saveSoon();
+      pushState();
+      return Response.json(result);
     }
     if (u.pathname === '/update') {
       if (body.action === 'check') checkForUpdates();
@@ -1789,6 +2010,29 @@ const PERMISSION_TEXT = {
   openExternal: 'open an external application',
 };
 
+// Hosts upgraded to HTTPS, and hosts that turned out to need plain HTTP.
+const upgradedHosts = new Set();
+const httpAllowed = new Set();
+
+function httpsFallback(t, url) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== 'https:' || !upgradedHosts.has(u.hostname) || httpAllowed.has(u.hostname)) return false;
+  httpAllowed.add(u.hostname);
+  u.protocol = 'http:';
+  t.wc.loadURL(u.toString()).catch(() => {});
+  return true;
+}
+
+/** Is this request going to a different site from the page that made it? */
+function isThirdParty(details) {
+  let host = '';
+  try { host = new URL(details.url).hostname; } catch { return false; }
+  const t = tabByWebContentsId(details.webContentsId);
+  const pageHost = t && !t.wc.isDestroyed() ? hostOf(t.wc.getURL()) : hostOf(details.referrer || '');
+  return !!pageHost && !!host && !blocker.sameSite(host, pageHost);
+}
+
 function setupSession(ses) {
   const ua = ses.getUserAgent().replace(/ (Electron|Waypoint|waypoint-browser)\/\S+/gi, '');
   ses.setUserAgent(ua);
@@ -1828,7 +2072,19 @@ function setupSession(ses) {
 
   // Tracker & ad blocker. Never blocks a page itself or anything from the page's own site.
   ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
-    if (details.resourceType === 'mainFrame' || !settings().blockTrackers) return callback({});
+    if (details.resourceType === 'mainFrame') {
+      if (settings().maxPrivacy) {
+        const clean = privacy.stripTracking(details.url);
+        if (clean) return callback({ redirectURL: clean });
+        const secure = privacy.httpsUpgrade(details.url, httpAllowed);
+        if (secure) {
+          upgradedHosts.add(new URL(secure).hostname);
+          return callback({ redirectURL: secure });
+        }
+      }
+      return callback({});
+    }
+    if (!settings().blockTrackers) return callback({});
     let host = '';
     try { host = new URL(details.url).hostname; } catch { return callback({}); }
     const hit = blocker.match(host);
@@ -1841,6 +2097,30 @@ function setupSession(ses) {
     blockedTotal += 1;
     if (t.id === activeId) pushStateSoon();
     callback({ cancel: true });
+  });
+
+  // Maximum privacy: ask sites not to sell or share your data (Global Privacy Control), and
+  // keep cookies and the full referring address away from other sites a page pulls in.
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    if (!settings().maxPrivacy) return callback({});
+    const h = details.requestHeaders;
+    h['Sec-GPC'] = '1';
+    h.DNT = '1';
+    if (details.resourceType !== 'mainFrame' && isThirdParty(details)) {
+      for (const k of Object.keys(h)) if (k.toLowerCase() === 'cookie') delete h[k];
+      for (const k of Object.keys(h)) {
+        if (k.toLowerCase() !== 'referer') continue;
+        try { h[k] = `${new URL(h[k]).origin}/`; } catch { delete h[k]; }
+      }
+    }
+    callback({ requestHeaders: h });
+  });
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    if (!settings().maxPrivacy || details.resourceType === 'mainFrame' || !isThirdParty(details)) return callback({});
+    const h = { ...details.responseHeaders };
+    let changed = false;
+    for (const k of Object.keys(h)) if (k.toLowerCase() === 'set-cookie') { delete h[k]; changed = true; }
+    callback(changed ? { responseHeaders: h } : {});
   });
 
   ses.on('will-download', (_e, item) => {
@@ -1931,8 +2211,8 @@ function createWindow() {
   });
   win.on('close', () => {
     store.session = {
-      tabs: order.map((id) => ({ url: restorableUrl(tabs.get(id)), pinned: !!tabs.get(id).pinned })),
-      active: order.indexOf(activeId),
+      tabs: order.filter((id) => !tabs.get(id).private).map((id) => ({ url: restorableUrl(tabs.get(id)), pinned: !!tabs.get(id).pinned })),
+      active: order.filter((id) => !tabs.get(id).private).indexOf(activeId),
     };
     saveNow();
   });
@@ -1989,7 +2269,17 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { if (store.account && syncKey) runSync(); saveNow(); });
+let exitCleared = false;
+app.on('before-quit', (e) => {
+  if (store.account && syncKey) runSync();
+  saveNow();
+  if (settings().clearOnExit && !exitCleared && !SMOKE_DIR) {
+    exitCleared = true;
+    e.preventDefault();
+    const ses = session.defaultSession;
+    Promise.allSettled([ses.clearStorageData(), ses.clearCache(), ses.clearAuthCache()]).finally(() => app.quit());
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Self-test: `WAYPOINT_SMOKE=<folder> npm start` drives the browser, saves
@@ -2168,6 +2458,207 @@ async function runSmokeTest(outDir) {
     report.sync.reSignIn = { created: again.created, bookmarks: store.bookmarks.length };
     signOut();
     fs.rmSync(syncDir, { recursive: true, force: true });
+
+    // ---------- Accounts: tabs from another computer, choosing what syncs ----------
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waypoint-sync2-'));
+      const pass2 = `test-${Math.random().toString(36).slice(2)}`;
+      signIn('device tester', pass2, dir);
+      const f2 = sync.accountFile(dir, 'device tester');
+      const key = sync.deriveKey('device tester', pass2);
+      const acct = sync.readRemote(f2, key);
+      acct.devices['other-pc'] = { name: 'LAPTOP-TEST', tabs: [{ url: 'https://example.org/', title: 'Example from the laptop' }], updated: Date.now() };
+      acct.history.push({ url: 'https://remote-only.example/', title: 'remote', time: Date.now() - 1000 });
+      sync.writeRemote(f2, key, acct);
+      store.account.what = { ...syncWhat(), history: false };
+      runSync();
+      const after = sync.readRemote(f2, key);
+      report.accounts = {
+        devices: (store.devices || []).map((d) => d.name),
+        remoteTabs: snapshot().remoteTabs.length,
+        myTabsInAccount: after.devices[store.deviceId]?.tabs?.length,
+        historyOffNotPulled: !store.history.some((h) => h.url === 'https://remote-only.example/'),
+        accountKeepsRemoteHistory: after.history.some((h) => h.url === 'https://remote-only.example/'),
+        status: accountStatus().devices,
+      };
+      createTab(NEWTAB_URL);
+      await settle();
+      report.accounts.newtabDevices = await activeTab().wc.executeJavaScript(`[...document.querySelectorAll('#devices a')].map((a) => a.textContent)`);
+      await capture('20-devices-newtab');
+      closeTab(activeId);
+      signOut();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    // A local two-site web server (127.0.0.1 and localhost are different sites).
+    const http = require('node:http');
+    const net = require('node:net');
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      seen.push({ host: req.headers.host, url: req.url, cookie: req.headers.cookie || '', gpc: req.headers['sec-gpc'] || '' });
+      if (req.url.startsWith('/first')) {
+        res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'fp=1; Path=/' });
+        return res.end('<title>First party</title><p>first</p>');
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<title>Page ${req.headers.host}</title><p>${req.url}</p>`);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}`;
+
+    // ---------- Maximum privacy ----------
+    {
+      updateSettings({ blockTrackers: false });
+      updateSettings({ maxPrivacy: true });
+      const t = createTab(`${base}/page?utm_source=news&id=5&fbclid=abc`);
+      await settle();
+      report.maxPrivacy = {
+        url: t.wc.getURL(),
+        serverSaw: seen.filter((x) => x.url.startsWith('/page')).map((x) => x.url),
+        gpc: seen.filter((x) => x.url.startsWith('/page')).at(-1)?.gpc,
+        blockerTurnedOn: settings().blockTrackers,
+        webrtc: t.wc.getWebRTCIPHandlingPolicy(),
+        upgrade: [privacy.httpsUpgrade('http://example.com/a?b=1', new Set()), privacy.httpsUpgrade('http://192.168.1.4/', new Set()), privacy.httpsUpgrade('http://x.onion/', new Set())],
+      };
+      await capture('21-maxprivacy');
+      t.wc.loadURL('http://neverssl.com/').catch(() => {});
+      await settle();
+      await wait(2500);
+      report.maxPrivacy.neverssl = { url: t.wc.getURL(), fellBackToHttp: httpAllowed.has('neverssl.com'), upgraded: upgradedHosts.has('neverssl.com') };
+      closeTab(t.id);
+      updateSettings({ maxPrivacy: false });
+      report.maxPrivacy.webrtcAfterOff = activeTab().wc.getWebRTCIPHandlingPolicy();
+    }
+
+    // ---------- Private tabs ----------
+    {
+      const histBefore = store.history.length;
+      const p = newPrivateTab();
+      await settle();
+      report.privateTab = {
+        url: p.wc.getURL(),
+        newtab: await p.wc.executeJavaScript(`({ note: !document.getElementById('private-note').hidden, tiles: document.getElementById('tiles').hidden, devices: document.getElementById('devices').hidden, title: document.title, bodyPrivate: document.body.classList.contains('private') })`),
+        chip: await uiJs(`({ shown: !document.getElementById('private-chip').hidden, text: document.querySelector('#private-chip .t').textContent })`),
+        tabClass: await uiJs(`!!document.querySelector('.tab.private.active')`),
+        separateSession: p.wc.session !== session.defaultSession,
+      };
+      await capture('22-private-newtab');
+      p.wc.loadURL(`${base}/first`);
+      await settle();
+      report.privateTab.cookieInPrivate = (await p.wc.session.cookies.get({ name: 'fp' })).length;
+      report.privateTab.cookieInNormal = (await session.defaultSession.cookies.get({ name: 'fp' })).length;
+      report.privateTab.historyUnchanged = store.history.length === histBefore;
+      report.privateTab.webrtc = p.wc.getWebRTCIPHandlingPolicy();
+      const ps = p.wc.session;
+      closeTab(p.id);
+      await wait(800);
+      report.privateTab.cookieAfterClose = (await ps.cookies.get({ name: 'fp' })).length;
+      report.privateTab.notInClosedTabs = !closedTabs.some((c) => c.url.includes(`:${port}/first`));
+    }
+
+    // ---------- Tor for private tabs, against a stand-in SOCKS5 proxy on Tor Browser's port ----------
+    {
+      const socksSeen = [];
+      const socks = net.createServer((c) => {
+        c.on('error', () => {});
+        c.once('data', () => {
+          c.write(Buffer.from([5, 0]));
+          c.once('data', (req) => {
+            let host = '';
+            let i = 4;
+            if (req[3] === 3) { host = req.slice(5, 5 + req[4]).toString(); i = 5 + req[4]; }
+            else if (req[3] === 1) { host = [...req.slice(4, 8)].join('.'); i = 8; }
+            socksSeen.push(`${host}:${req.readUInt16BE(i)}`);
+            const up = net.connect(port, '127.0.0.1', () => {
+              c.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+              up.pipe(c);
+              c.pipe(up);
+            });
+            up.on('error', () => c.destroy());
+          });
+        });
+      });
+      const listening = await new Promise((r) => { socks.once('error', () => r(false)); socks.listen(9150, '127.0.0.1', () => r(true)); });
+      if (!listening) {
+        report.tor = { skipped: 'port 9150 is in use (Tor Browser running?)' };
+      } else {
+        const st = await setTor(true);
+        openUrl('smoketest.onion/hello'); // from a normal tab: opens a private Tor tab
+        await settle();
+        const t = activeTab();
+        report.tor = {
+          state: st,
+          openedPrivate: !!t.private,
+          url: t.wc.getURL(),
+          title: await t.wc.executeJavaScript('document.title').catch((e) => String(e)),
+          proxySaw: [...socksSeen],
+          chip: await uiJs(`document.querySelector('#private-chip .t').textContent`),
+          toUrl: toUrl('abc.onion'),
+        };
+        await capture('23-tor');
+        // Tor goes away: private tabs fail closed instead of leaking.
+        await new Promise((r) => socks.close(r));
+        privateReady = applyTor();
+        await privateReady;
+        t.wc.loadURL('http://example.com/').catch(() => {});
+        await settle();
+        await wait(1500);
+        report.tor.missingState = torState.status;
+        report.tor.missingPage = await activeTab().wc.executeJavaScript(`document.getElementById('headline')?.textContent || location.href`).catch((e) => String(e));
+        await capture('24-tor-missing');
+        closeTab(activeTab().id);
+        await setTor(false);
+        report.tor.offState = torState.status;
+      }
+      if (listening) socks.close();
+    }
+    server.close();
+
+    // ---------- Import from Edge (a fake profile) ----------
+    {
+      const fakeLocal = fs.mkdtempSync(path.join(os.tmpdir(), 'waypoint-import-test-'));
+      const root = path.join(fakeLocal, 'Microsoft', 'Edge', 'User Data');
+      const prof = path.join(root, 'Default');
+      fs.mkdirSync(prof, { recursive: true });
+      fs.writeFileSync(path.join(root, 'Local State'), JSON.stringify({ profile: { info_cache: { Default: { name: 'Personal' } } } }));
+      fs.writeFileSync(path.join(prof, 'Bookmarks'), JSON.stringify({ roots: {
+        bookmark_bar: { children: [{ type: 'url', name: 'Edge bookmark', url: 'https://edge-import.example/' },
+          { type: 'folder', name: 'Work', children: [{ type: 'url', name: 'Nested', url: 'https://nested.example/' }] }] },
+        other: { children: [] } } }));
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(path.join(prof, 'History'));
+      db.exec('CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT); CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER);');
+      db.prepare('INSERT INTO urls VALUES (1, ?, ?)').run('https://edge-history.example/', 'From Edge');
+      db.prepare('INSERT INTO visits VALUES (1, 1, ?)').run((Date.now() - 3600e3 + 11644473600000) * 1000);
+      db.close();
+      const realLocal = process.env.LOCALAPPDATA;
+      process.env.LOCALAPPDATA = fakeLocal;
+      try {
+        createTab(`${SETTINGS_URL}#import`);
+        await settle();
+        report.import = await activeTab().wc.executeJavaScript(`(async () => {
+          const opts = [...document.querySelectorAll('#import-source option')].map((o) => o.textContent);
+          document.getElementById('import-run').click();
+          for (let i = 0; i < 60 && !/Imported|already|Couldn|Close|Choose/.test(document.getElementById('import-result').textContent); i++) await new Promise((r) => setTimeout(r, 100));
+          return { opts, result: document.getElementById('import-result').textContent };
+        })()`);
+        report.import.inStore = {
+          bookmark: store.bookmarks.some((b) => b.url === 'https://nested.example/'),
+          history: store.history.some((h) => h.url === 'https://edge-history.example/' && Math.abs(h.time - (Date.now() - 3600e3)) < 60e3),
+        };
+        await capture('25-import');
+        activeTab().wc.executeJavaScript(`location.hash = 'privacy'; document.getElementById('privacy').scrollIntoView()`).catch(() => {});
+        await wait(600);
+        await capture('26-privacy-settings');
+        activeTab().wc.executeJavaScript(`document.getElementById('account').scrollIntoView()`).catch(() => {});
+        await wait(400);
+        closeTab(activeTab().id);
+      } finally {
+        process.env.LOCALAPPDATA = realLocal;
+        fs.rmSync(fakeLocal, { recursive: true, force: true });
+      }
+    }
 
     toggleBookmark();
     await wait(100);

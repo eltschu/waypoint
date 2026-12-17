@@ -55,8 +55,17 @@ To run straight from the source instead: `npm start`.
 - Bookmarks, bookmarks bar, history, downloads, find in page, zoom, print, screenshots
 
 **Privacy and speed**
+- **Private tabs** (`Ctrl+Shift+N`): cookies, site data and cache live in memory only and are
+  wiped when the last private tab closes. No history, not restored after a restart, never synced
+- **Tor for private tabs**: send private tabs through Tor (Tor Browser or the Tor service running on
+  the PC) to hide your IP address and open `.onion` sites. If Tor stops, private tabs stop loading
+  rather than going around it
 - **Tracker & ad blocker**: stops pages loading well-known ad and tracking servers.
   The shield in the address bar shows what it blocked; allow a site from there if it misbehaves
+- **Maximum privacy**: also strips tracking codes from links (`utm_`, `fbclid`, `gclid`…), blocks
+  cookies from other sites on the page, upgrades to HTTPS (falling back if a site has none), hides your
+  IP from WebRTC and sends Global Privacy Control
+- **Clear site data on close**: optionally sign out of everything each time Waypoint closes
 - **Sleeping tabs**: tabs you haven't used for a while let go of their memory and wake
   where they were (back/forward history included) when you click them
 - One window at a time; links opened from other apps arrive as tabs
@@ -73,10 +82,14 @@ To run straight from the source instead: `npm start`.
 - Right-click selected text → Ask Claude; menu → Ask Claude about this page
 
 **Accounts & sync**
-- Sign in with an account name and passphrase to keep bookmarks, history and settings
-  the same on every computer. Data is encrypted with your passphrase (AES-256-GCM) and
+- Sign in with an account name and passphrase to keep bookmarks, history, settings and open
+  tabs the same on every computer. Data is encrypted with your passphrase (AES-256-GCM) and
   stored in a folder that already syncs between your PCs, such as OneDrive. There is no
   Waypoint server.
+- The account button lists tabs open on your other computers; they also show on the new tab page
+  and in the command palette. Choose per computer what syncs; see every computer on the account
+- **Import from Edge, Chrome or Brave** (Settings › Import): bookmarks and history, from any profile.
+  Nothing is removed from the other browser, and what you import syncs to your other computers
 
 ## Keyboard shortcuts
 
@@ -84,6 +97,7 @@ To run straight from the source instead: `npm start`.
 | --- | --- |
 | Ctrl+K | Command palette |
 | Ctrl+T / Ctrl+W | New tab / close tab |
+| Ctrl+Shift+N | New private tab |
 | Ctrl+Shift+T | Reopen closed tab |
 | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1…9 | Switch tabs |
 | Ctrl+\ | Split view on / off |
@@ -102,10 +116,12 @@ To run straight from the source instead: `npm start`.
 
 ## Code
 
-- `src/main.js`: window, tabs, split view, sleeping tabs, navigation, shortcuts, menus, settings, storage
+- `src/main.js`: window, tabs, private tabs and Tor, split view, sleeping tabs, navigation, shortcuts, menus, settings, storage, updates
 - `src/blocker.js`: the tracker & ad blocker's domain list and matcher
 - `src/search.js`: Waypoint Search back end
-- `src/sync.js`: encrypted account sync
+- `src/sync.js`: encrypted account sync (bookmarks, history, settings, open tabs per computer)
+- `src/privacy.js`: link cleaning, HTTPS upgrades, finding Tor
+- `src/importer.js`: import from Edge, Chrome and Brave
 - `src/theme.js`: theme presets and colour tokens
 - `src/ui/`: the browser chrome (tabs, toolbar, command palette, loader, Claude button)
 - `src/pages/`: built-in pages: `waypoint://newtab`, `search`, `history`, `settings`, error pages

@@ -60,58 +60,89 @@ function writeRemote(file, key, data) {
   fs.renameSync(tmp, file);
 }
 
-/** What this device contributes to the account. */
-function pack(store) {
-  return {
-    bookmarks: store.bookmarks,
-    removedBookmarks: store.removedBookmarks || {},
-    history: store.history,
-    settings: store.settings,
-    settingsUpdated: store.settingsUpdated || 0,
+const DEVICE_TTL = 60 * 24 * 60 * 60 * 1000; // forget devices not seen for 60 days
+const ALL = { bookmarks: true, history: true, settings: true, tabs: true };
+
+/**
+ * Merge the account into this device's store (in place) and return the new account contents.
+ * ctx.what turns categories off for this device: they are left as they are in the account
+ * (other devices keep syncing them) and this device neither sends nor receives them.
+ * ctx.device ({ id, name, tabs }) is this computer and its open tabs.
+ */
+function merge(store, remote, ctx = {}) {
+  remote = remote || {};
+  const what = { ...ALL, ...(ctx.what || {}) };
+  const out = {
+    bookmarks: remote.bookmarks || [],
+    removedBookmarks: remote.removedBookmarks || {},
+    history: remote.history || [],
+    settings: remote.settings,
+    settingsUpdated: remote.settingsUpdated || 0,
+    devices: { ...(remote.devices || {}) },
   };
-}
 
-/** Merge the account into this device's store (in place); returns the merged account. */
-function merge(store, remote) {
-  if (!remote) return pack(store);
-  const removed = { ...(remote.removedBookmarks || {}) };
-  for (const [url, t] of Object.entries(store.removedBookmarks || {})) removed[url] = Math.max(removed[url] || 0, t);
-
-  const bookmarks = new Map();
-  for (const b of [...(remote.bookmarks || []), ...store.bookmarks]) {
-    if (!b || typeof b.url !== 'string') continue;
-    if ((removed[b.url] || 0) >= (b.added || 0)) continue;
-    const have = bookmarks.get(b.url);
-    if (!have || (b.added || 0) >= (have.added || 0)) bookmarks.set(b.url, { ...have, ...b });
+  if (what.bookmarks) {
+    const removed = { ...out.removedBookmarks };
+    for (const [url, t] of Object.entries(store.removedBookmarks || {})) removed[url] = Math.max(removed[url] || 0, t);
+    const bookmarks = new Map();
+    for (const b of [...out.bookmarks, ...store.bookmarks]) {
+      if (!b || typeof b.url !== 'string') continue;
+      if ((removed[b.url] || 0) >= (b.added || 0)) continue;
+      const have = bookmarks.get(b.url);
+      if (!have || (b.added || 0) >= (have.added || 0)) bookmarks.set(b.url, { ...have, ...b });
+    }
+    // Keep this device's order, then anything new from elsewhere.
+    const localOrder = new Map(store.bookmarks.map((b, i) => [b.url, i]));
+    store.bookmarks = [...bookmarks.values()].sort((a, b) => {
+      const ia = localOrder.get(a.url), ib = localOrder.get(b.url);
+      if (ia != null && ib != null) return ia - ib;
+      if (ia != null || ib != null) return ia != null ? -1 : 1;
+      return (a.added || 0) - (b.added || 0);
+    });
+    store.removedBookmarks = removed;
+    out.bookmarks = store.bookmarks;
+    out.removedBookmarks = removed;
   }
-  // Keep this device's order, then anything new from elsewhere.
-  const localOrder = store.bookmarks.map((b) => b.url);
-  store.bookmarks = [...bookmarks.values()].sort((a, b) => {
-    const ia = localOrder.indexOf(a.url), ib = localOrder.indexOf(b.url);
-    if (ia >= 0 && ib >= 0) return ia - ib;
-    if (ia >= 0 || ib >= 0) return ia >= 0 ? -1 : 1;
-    return (a.added || 0) - (b.added || 0);
-  });
-  store.removedBookmarks = removed;
 
-  const seen = new Set();
-  const history = [];
-  // Local entries first, so open tabs keep the objects they update (titles, icons).
-  for (const h of [...store.history, ...(remote.history || [])]) {
-    if (!h || typeof h.url !== 'string') continue;
-    const k = `${h.url}|${h.time}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    history.push(h);
+  if (what.history) {
+    const seen = new Set();
+    const history = [];
+    // Local entries first, so open tabs keep the objects they update (titles, icons).
+    for (const h of [...store.history, ...out.history]) {
+      if (!h || typeof h.url !== 'string') continue;
+      const k = `${h.url}|${h.time}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      history.push(h);
+    }
+    history.sort((a, b) => (a.time || 0) - (b.time || 0));
+    store.history = history.slice(-MAX_HISTORY);
+    out.history = store.history;
   }
-  history.sort((a, b) => (a.time || 0) - (b.time || 0));
-  store.history = history.slice(-MAX_HISTORY);
 
-  if ((remote.settingsUpdated || 0) > (store.settingsUpdated || 0) && remote.settings) {
-    store.settings = { ...store.settings, ...remote.settings };
-    store.settingsUpdated = remote.settingsUpdated;
+  if (what.settings) {
+    if (out.settingsUpdated > (store.settingsUpdated || 0) && out.settings) {
+      store.settings = { ...store.settings, ...out.settings };
+      store.settingsUpdated = out.settingsUpdated;
+    }
+    out.settings = store.settings;
+    out.settingsUpdated = store.settingsUpdated || 0;
   }
-  return pack(store);
+
+  const now = Date.now();
+  const me = ctx.device;
+  if (me && me.id) {
+    out.devices[me.id] = { name: String(me.name || 'This PC').slice(0, 64), tabs: what.tabs ? (me.tabs || []).slice(0, 50) : [], updated: now };
+  }
+  for (const [id, d] of Object.entries(out.devices)) {
+    if (!d || typeof d !== 'object' || now - (d.updated || 0) > DEVICE_TTL) delete out.devices[id];
+  }
+  // Other computers on the account, newest first, for "tabs from your other devices".
+  store.devices = Object.entries(out.devices)
+    .filter(([id]) => id !== me?.id)
+    .map(([id, d]) => ({ id, name: d.name, updated: d.updated || 0, tabs: what.tabs && Array.isArray(d.tabs) ? d.tabs : [] }))
+    .sort((a, b) => b.updated - a.updated);
+  return out;
 }
 
 module.exports = { defaultFolder, deriveKey, accountFile, readRemote, writeRemote, merge, WrongPassphrase };

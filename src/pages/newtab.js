@@ -92,8 +92,47 @@ async function load() {
     el.style.setProperty('--i', String(i));
     return el;
   }));
-  document.getElementById('hint').hidden = !showShortcuts || sites.length > 0;
+  document.getElementById('hint').hidden = isPrivate || !showShortcuts || sites.length > 0;
+
+  // Private tabs: no shortcuts or synced tabs (they'd reveal your normal browsing), just what's private.
+  document.body.classList.toggle('private', isPrivate);
+  document.getElementById('private-note').hidden = !isPrivate;
+  if (isPrivate) {
+    tiles.hidden = true;
+    const line = document.getElementById('tor-line');
+    const tor = data.tor || 'off';
+    line.dataset.state = tor;
+    line.textContent = tor === 'on' ? 'Going through Tor: sites can’t see your IP address, and .onion addresses work.'
+      : tor === 'missing' ? 'Tor is turned on but isn’t running on this PC. Open Tor Browser or start the Tor service, then reload.'
+      : tor === 'checking' ? 'Connecting to Tor…'
+      : 'Want to hide your IP address too? Turn on Tor for private tabs in Settings › Privacy.';
+  }
+
+  const devices = document.getElementById('devices');
+  const groups = isPrivate ? [] : (data.devices || []);
+  devices.hidden = !groups.length;
+  devices.replaceChildren(...groups.map((d) => {
+    const box = document.createElement('div');
+    box.className = 'device';
+    const h = document.createElement('h2');
+    h.textContent = `Open on ${d.name}`;
+    const list = document.createElement('ul');
+    for (const t of d.tabs) {
+      const li = document.createElement('li');
+      const a = document.createElement('a');
+      a.href = t.url;
+      a.title = t.url;
+      a.textContent = t.title || hostOf(t.url);
+      li.append(a);
+      list.append(li);
+    }
+    box.append(h, list);
+    return box;
+  }));
 }
+
+const isPrivate = new URLSearchParams(location.search).has('private');
+if (isPrivate) document.title = 'Private tab';
 
 // The browser calls this when settings change, so an open new tab updates in place.
 window.refreshNewTab = load;

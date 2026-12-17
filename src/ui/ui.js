@@ -39,6 +39,9 @@ const ICONS = {
   sparkle: '<path d="M12 3c.6 4.4 2.6 6.4 7 7-4.4.6-6.4 2.6-7 7-.6-4.4-2.6-6.4-7-7 4.4-.6 6.4-2.6 7-7z"/>',
   pin: '<path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4H6l4-4z"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  mask: '<path d="M2 12h20"/><path d="M5 12 7 5h10l2 7"/><circle cx="7" cy="17" r="3"/><circle cx="17" cy="17" r="3"/><path d="M10 17h4"/>',
+  onion: '<path d="M12 3c-1 3-6 5-6 11a6 6 0 0 0 12 0c0-6-5-8-6-11z"/><path d="M12 9c-1 2-3 3-3 6a3 3 0 0 0 6 0c0-3-2-4-3-6z"/>',
+  download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
   moon: '<path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
 };
@@ -162,6 +165,7 @@ api.onEvent((name, data) => handlers[name]?.(data));
 function render() {
   renderDarkWeb();
   renderShield();
+  renderPrivate();
   renderUpdate();
   renderSplit();
   applyLook();
@@ -263,8 +267,9 @@ function renderTabs() {
     el.classList.toggle('pinned', !!t.pinned);
     el.classList.toggle('in-split', (state.splitIds || []).includes(t.id));
     el.classList.toggle('sleeping', !!t.sleeping);
+    el.classList.toggle('private', !!t.private);
     el.querySelector('.title').textContent = t.title;
-    el.title = (t.url ? `${t.title}\n${t.url}` : t.title) + (t.sleeping ? "\nSleeping to save memory. Click to wake it." : "");
+    el.title = (t.url ? `${t.title}\n${t.url}` : t.title) + (t.sleeping ? "\nSleeping to save memory. Click to wake it." : "") + (t.private ? "\nPrivate tab: nothing is saved after you close it." : "");
 
     const fav = t.favicon && !brokenIcons.has(t.favicon) ? t.favicon : null;
     el.classList.toggle('nofav', !fav);
@@ -304,7 +309,7 @@ btn.star.addEventListener('click', () => api.send('toggleBookmark'));
 btn.zoom.addEventListener('click', () => api.send('zoom', 0));
 btn.menu.addEventListener('click', () => api.send('appMenu'));
 btn.newTab.addEventListener('click', () => api.send('newTab'));
-btn.account.addEventListener('click', () => api.send('settings', 'account'));
+btn.account.addEventListener('click', () => api.send('accountMenu'));
 btn.darkweb.addEventListener('click', () => api.send('darkWeb'));
 
 function renderDarkWeb() {
@@ -751,6 +756,10 @@ function paletteActions() {
   const a = (label, iconName, run, extra = {}) => ({ kind: 'action', label, icon: iconName, run, ...extra });
   return [
     a('New tab', 'plus', () => api.send('newTab'), { keys: 'Ctrl+T' }),
+    a('New private tab', 'mask', () => api.send('newPrivateTab'), { keys: 'Ctrl+Shift+N', words: 'incognito private secret hidden' }),
+    a(state.nav?.tor && state.nav.tor !== 'off' ? 'Turn off Tor for private tabs' : 'Tor for private tabs', 'onion', () => api.send('toggleTor'), { words: 'onion dark web anonymous ip hide' }),
+    a(s.maxPrivacy ? 'Turn off maximum privacy' : 'Maximum privacy', 'shield', () => api.send('setSetting', { maxPrivacy: !s.maxPrivacy }), { words: 'privacy cookies tracking https strict' }),
+    a('Import from Edge or Chrome', 'download', () => api.send('settings', 'import'), { words: 'migrate bookmarks history transfer move' }),
     a(s.darkWeb ? 'Turn off dark websites' : 'Dark websites', s.darkWeb ? 'sun' : 'moon', () => api.send('darkWeb'), { keys: 'Ctrl+Shift+D', words: 'dark mode night black theme' }),
     a(state.claudeOpen ? 'Hide Claude' : 'Ask Claude', 'sparkle', () => api.send('claude'), { keys: 'Ctrl+Shift+Space', words: 'ai chat assistant' }),
     web && a('Ask Claude about this page', 'sparkle', () => api.send('askClaudePage'), { words: 'summarize summary ai' }),
@@ -835,6 +844,16 @@ async function refreshPalette() {
     .sort((a, b) => (q ? b.score - a.score : 0))
     .slice(0, q ? 5 : 8);
   if (tabs.length) groups.push(['Open tabs', tabs]);
+
+  if (q) {
+    const remote = (state.remoteTabs || [])
+      .map((t) => ({ kind: 'page', label: t.title || t.url, sub: `${t.device} · ${t.url.replace(/^https?:\/\/(www\.)?/i, '')}`, url: t.url,
+        score: Math.max(fuzzy(q, t.title || ''), fuzzy(q, t.url) * 0.9, fuzzy(q, t.device) * 0.5) }))
+      .filter((t) => t.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4);
+    if (remote.length) groups.push(['On your other devices', remote]);
+  }
 
   const actions = paletteActions()
     .map((x) => ({ ...x, score: Math.max(fuzzy(q, x.label), fuzzy(q, x.words || '') * 0.6) }))
@@ -1022,4 +1041,29 @@ function renderUpdate() {
     updateBtn.textContent = 'Update';
     updateBtn.title = `Waypoint ${u.version} is ready. Click to restart into it (your tabs come back).`;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Private tabs: a chip in the address bar says the tab is private (or going through Tor)
+// ---------------------------------------------------------------------------
+
+const privateChip = $('#private-chip');
+function renderPrivate() {
+  const n = state.nav || {};
+  privateChip.hidden = !n.private;
+  document.body.classList.toggle('private-active', !!n.private);
+  if (!n.private) return;
+  const tor = n.tor;
+  const key = tor || 'private';
+  if (privateChip.dataset.key === key) return;
+  privateChip.dataset.key = key;
+  privateChip.classList.toggle('tor', !!tor);
+  privateChip.classList.toggle('warn', tor === 'missing');
+  privateChip.querySelector('.ico').innerHTML = icon(tor ? 'onion' : 'mask');
+  privateChip.querySelector('.t').textContent = !tor ? 'Private' : tor === 'on' ? 'Tor' : tor === 'missing' ? 'Tor isn’t running' : 'Connecting to Tor…';
+  privateChip.title = !tor
+    ? 'Private tab: Waypoint won’t keep history, cookies or site data from it after you close it.'
+    : tor === 'on' ? 'Private tab going through Tor. Sites can’t see your IP address, and .onion sites work.'
+    : tor === 'missing' ? 'Tor isn’t running on this PC, so this private tab can’t load pages. Open Tor Browser (or start the Tor service), then reload.'
+    : 'Looking for Tor on this PC…';
 }

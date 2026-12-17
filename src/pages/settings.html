@@ -27,6 +27,7 @@
       <a href="#performance">Performance</a>
       <a href="#claude">Claude</a>
       <a href="#account">Account &amp; sync</a>
+      <a href="#import">Import</a>
       <a href="#updates">About &amp; updates</a>
     </nav>
 
@@ -120,6 +121,25 @@
           <div><div class="label">Block trackers and ads</div><p class="sub">Stops pages from loading well-known advertising and tracking servers, so companies can’t follow you from site to site, and pages load faster. If a site acts up, click the shield in the address bar to allow it there.</p></div>
           <label class="switch"><input type="checkbox" data-setting="blockTrackers"><span></span></label>
         </div>
+        <div class="row">
+          <div><div class="label">Maximum privacy</div><p class="sub">Goes further than the blocker. Removes tracking codes from links you open, stops other sites from setting or reading cookies on the page you’re on, switches sites to secure HTTPS, hides your IP address from video-call scripts, and tells sites not to sell or share your data. A few sites may ask you to sign in again.</p></div>
+          <label class="switch"><input type="checkbox" data-setting="maxPrivacy"><span></span></label>
+        </div>
+        <div class="row">
+          <div><div class="label">Clear site data when Waypoint closes</div><p class="sub">Signs you out of websites and deletes their cookies, storage and cache every time you close Waypoint. Your bookmarks and history stay.</p></div>
+          <label class="switch"><input type="checkbox" data-setting="clearOnExit"><span></span></label>
+        </div>
+        <div class="row">
+          <div><div class="label">Private tabs</div><p class="sub">Shortcut: Ctrl+Shift+N. Private tabs keep nothing after you close them: no history, cookies or site data, and nothing syncs. Downloads and bookmarks you make are kept.</p></div>
+          <button class="ghost" id="open-private" type="button">Open a private tab</button>
+        </div>
+        <div class="row">
+          <div><div class="label">Tor for private tabs</div><p class="sub">Sends private tabs through the Tor network, so sites can’t see your IP address, and .onion sites open. Tor has to be running on this PC: keep Tor Browser open, or run the Tor service. Pages load slower over Tor.</p><p class="sub" id="tor-status"></p></div>
+          <div class="update-actions">
+            <button class="ghost" id="tor-get" type="button" hidden>Get Tor Browser</button>
+            <label class="switch"><input type="checkbox" id="tor-switch" aria-label="Tor for private tabs"><span></span></label>
+          </div>
+        </div>
       </section>
 
       <section id="performance">
@@ -172,7 +192,30 @@
             <button class="ghost" id="sign-out" type="button">Sign out</button>
           </div>
           <p class="sub folder-note" id="account-folder"></p>
+          <h3 class="minor">What syncs from this computer</h3>
+          <div class="checks" id="sync-what">
+            <label><input type="checkbox" value="bookmarks"> Bookmarks</label>
+            <label><input type="checkbox" value="history"> History</label>
+            <label><input type="checkbox" value="settings"> Settings and theme</label>
+            <label><input type="checkbox" value="tabs"> Open tabs</label>
+          </div>
+          <h3 class="minor">Your computers</h3>
+          <ul class="device-list" id="device-list"></ul>
         </div>
+      </section>
+
+      <section id="import">
+        <h2>Import from another browser</h2>
+        <p class="intro" id="import-intro">Bring your bookmarks and history over from Microsoft Edge, Google Chrome or Brave. Nothing is removed from the other browser. If you’re signed in, what you import syncs to your other computers too.</p>
+        <div class="import-form" id="import-form">
+          <label>From<select class="text" id="import-source"></select></label>
+          <div class="checks">
+            <label><input type="checkbox" id="import-bookmarks" checked> Bookmarks</label>
+            <label><input type="checkbox" id="import-history" checked> History</label>
+          </div>
+          <button class="primary" id="import-run" type="button">Import</button>
+        </div>
+        <p class="sub" id="import-result" role="status"></p>
       </section>
 
       <section id="updates">

@@ -15,7 +15,14 @@ let headline = 'This page couldn’t load';
 let detail = `Something went wrong while loading ${host}.`;
 let danger = false;
 
-if (code === 'crashed') {
+const tor = params.get('tor');
+if (tor && tor !== 'on' && (n === -130 || n === -102 || n === -118)) {
+  headline = 'Tor isn’t running';
+  detail = 'This private tab goes through Tor, and Waypoint can’t find Tor on this PC. Open Tor Browser (or start the Tor service), then try again. You can turn Tor off in Settings › Privacy.';
+} else if (tor && n === -105) {
+  headline = UNREACHABLE;
+  detail = `${host} couldn’t be found on the Tor network. Onion addresses change often; check that this one is current.`;
+} else if (code === 'crashed') {
   headline = 'This page crashed';
   detail = 'Something went wrong while displaying this page. Reload to try again.';
 } else if (n === -105 || n === -137) {
