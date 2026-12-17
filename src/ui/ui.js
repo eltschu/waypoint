@@ -786,7 +786,7 @@ function paletteActions() {
     !state.split && a('Split view with a new tab', 'layout', () => api.send('splitNew'), { words: 'side by side two pages' }),
     ...state.tabs.filter((x) => x.id !== state.activeId).map((x) => a(`Split view with: ${x.title || x.url}`, 'layout', () => api.send('splitWith', x.id), { words: 'side by side', hideEmpty: true })),
     state.tabs.length > 2 && a('Put other tabs to sleep', 'moon', () => api.send('sleepOthers'), { words: 'memory ram performance speed discard' }),
-    state.update && a(`Restart to update to ${state.update.version}`, 'download', () => api.send('installUpdate'), { words: 'upgrade new version' }),
+    state.update && a(state.update.download ? `Download Waypoint ${state.update.version}` : `Restart to update to ${state.update.version}`, 'download', () => api.send('installUpdate'), { words: 'upgrade new version' }),
     a('Check for updates', 'download', () => api.send('settings', 'updates'), { words: 'upgrade new version about' }),
     a('Full screen', 'layout', () => api.send('fullScreen'), { keys: 'F11' }),
     a('Account & sync', 'user', () => api.send('settings', 'account'), { words: 'sign in login' }),
@@ -1039,7 +1039,9 @@ function renderUpdate() {
   updateBtn.hidden = !u;
   if (u) {
     updateBtn.textContent = 'Update';
-    updateBtn.title = `Waypoint ${u.version} is ready. Click to restart into it (your tabs come back).`;
+    updateBtn.title = u.download
+      ? `Waypoint ${u.version} is out. Click to download it.`
+      : `Waypoint ${u.version} is ready. Click to restart into it (your tabs come back).`;
   }
 }
 

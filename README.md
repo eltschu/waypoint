@@ -5,12 +5,21 @@ of colour, pages float on it as cards, and everything moves. Built on Electron (
 
 ## Download
 
-**[⬇ Download Waypoint for Windows](https://github.com/eltschu/waypoint/releases/latest)**: grab
-`Waypoint-Setup-<version>.exe` from the latest release and run it. No admin rights needed.
+**[⬇ Download Waypoint for Windows](https://github.com/eltschu/waypoint/releases/latest)**.
+None of these need admin rights; pick one from the latest release:
 
-Waypoint keeps itself up to date: it checks this repo's releases in the background, downloads
-new versions, and installs them the next time you restart it (or right away from the
-**Update** button that appears in the toolbar).
+| File | What it is |
+| --- | --- |
+| `Waypoint-Setup-<version>.exe` | **Installer.** Installs for your Windows account only, adds desktop and Start menu shortcuts, and updates itself. |
+| `Waypoint-Portable-<version>.exe` | **Portable.** Nothing to install: double-click to run. Keeps its data in a `Waypoint Data` folder next to the .exe, so it works from a USB stick. |
+| `Waypoint-<version>-win.zip` | **Zip.** Unzip anywhere and run `Waypoint.exe`. |
+
+The installed version keeps itself up to date: it checks this repo's releases in the background,
+downloads new versions, and installs them the next time you restart it (or right away from the
+**Update** button in the toolbar). Portable and zip copies show the **Update** button when a new
+version is out, and it takes you to the download.
+
+On a school or work computer, follow that organization's rules about installing and running apps.
 
 > Windows may say "Windows protected your PC" because the installer isn't code-signed.
 > Click **More info → Run anyway**.

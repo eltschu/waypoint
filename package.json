@@ -1,7 +1,7 @@
 {
   "name": "waypoint-browser",
   "productName": "Waypoint",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A tabbed desktop web browser built on Electron",
   "main": "src/main.js",
   "scripts": {
@@ -32,10 +32,13 @@
     "asar": true,
     "win": {
       "target": [
-        "nsis"
+        "nsis",
+        "portable",
+        "zip"
       ],
       "icon": "build/icon.png",
-      "executableName": "Waypoint"
+      "executableName": "Waypoint",
+      "artifactName": "Waypoint-${version}-win.${ext}"
     },
     "nsis": {
       "oneClick": true,
@@ -55,7 +58,10 @@
         "repo": "waypoint",
         "releaseType": "release"
       }
-    ]
+    ],
+    "portable": {
+      "artifactName": "Waypoint-Portable-${version}.${ext}"
+    }
   },
   "dependencies": {
     "electron-updater": "^6.8.11"

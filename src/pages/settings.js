@@ -250,6 +250,7 @@ function renderUpdates() {
     current: 'You’re on the latest version.',
     downloading: `Downloading ${u.version || 'the update'}… ${u.percent || 0}%`,
     ready: `Waypoint ${u.version} is ready. Restart to finish updating.`,
+    available: `Waypoint ${u.version} is out. This copy isn’t installed, so it can’t update itself: download the new version from the releases page.`,
     error: u.message || 'Couldn’t check for updates right now.',
   }[u.status] || '';
   $('#update-status').textContent = text;

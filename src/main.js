@@ -40,6 +40,11 @@ if (SMOKE_DIR) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'wa
 
 // One Waypoint at a time: launching it again (say, a link clicked in another app)
 // hands the link to the window that is already open.
+// The portable copy (Waypoint-Portable.exe) keeps everything in a folder next to itself,
+// so it works from a USB stick or a school account without installing anything.
+const PORTABLE_DIR = process.env.PORTABLE_EXECUTABLE_DIR || '';
+if (PORTABLE_DIR && !process.env.WAYPOINT_SMOKE) app.setPath('userData', path.join(PORTABLE_DIR, 'Waypoint Data'));
+
 const firstInstance = app.requestSingleInstanceLock();
 if (!firstInstance) app.quit();
 
@@ -321,7 +326,7 @@ function snapshot() {
     theme: themeTokens(),
     topHeight: topRowHeight(),
     claudeOpen,
-    update: updateState.status === 'ready' ? { version: updateState.version } : null,
+    update: ['ready', 'available'].includes(updateState.status) ? { version: updateState.version, download: updateState.status === 'available' } : null,
     split: splitShowing() ? { ratio: split.ratio, gap: SPLIT_GAP, side: split.ids[0] === activeId ? 'left' : 'right', ids: split.ids } : null,
     splitIds: split ? split.ids : [],
     account: store.account ? { name: store.account.name, status: syncState.status } : null,
@@ -1452,13 +1457,15 @@ let updateState = { status: 'idle' }; // idle | checking | current | downloading
 function setupUpdates() {
   if (!app.isPackaged || SMOKE_DIR) { updateState = { status: 'dev' }; return; }
   try { ({ autoUpdater: updater } = require('electron-updater')); } catch { updateState = { status: 'dev' }; return; }
-  updater.autoDownload = true;
-  updater.autoInstallOnAppQuit = true;
+  // Only an installed copy can replace itself; portable and zip copies just say a new version is out.
+  const canInstall = fs.existsSync(path.join(path.dirname(process.execPath), 'Uninstall Waypoint.exe'));
+  updater.autoDownload = canInstall;
+  updater.autoInstallOnAppQuit = canInstall;
   updater.logger = null;
   const set = (next) => { updateState = { ...next, checked: Date.now() }; pushState(); };
   updater.on('checking-for-update', () => set({ status: 'checking' }));
   updater.on('update-not-available', () => set({ status: 'current' }));
-  updater.on('update-available', (info) => set({ status: 'downloading', version: info.version, percent: 0 }));
+  updater.on('update-available', (info) => set(canInstall ? { status: 'downloading', version: info.version, percent: 0 } : { status: 'available', version: info.version }));
   updater.on('download-progress', (p) => set({ status: 'downloading', version: updateState.version, percent: Math.round(p.percent || 0) }));
   updater.on('update-downloaded', (info) => set({ status: 'ready', version: info.version }));
   updater.on('error', (err) => set({ status: 'error', message: friendlyUpdateError(err) }));
@@ -1479,6 +1486,7 @@ function checkForUpdates() {
 }
 
 function installUpdate() {
+  if (updateState.status === 'available') return void shell.openExternal(RELEASES_URL);
   if (updateState.status !== 'ready' || !updater) return;
   if (win && !win.isDestroyed()) win.close(); // saves the session first
   setImmediate(() => updater.quitAndInstall(true, true));
