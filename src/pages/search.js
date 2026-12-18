@@ -100,6 +100,34 @@ function localBlock(items) {
   return box;
 }
 
+function onionBlock(items) {
+  const box = el('section', 'onions');
+  const head = el('h2', 'section-label', 'Onion sites');
+  head.append(el('span', 'onion-tag', 'Tor'));
+  box.append(head);
+  const note = el('p', 'onion-note', 'Well-known services on the Tor network. They open in a Tor tab, so sites can’t see your IP address.');
+  box.append(note);
+  const list = el('div', 'r-list');
+  for (const o of items) {
+    const item = el('article', 'r onion');
+    const head2 = el('a', 'r-head');
+    head2.href = o.url;
+    head2.title = o.url;
+    const badge = el('span', 'onion-ico');
+    badge.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3c-1 3-6 5-6 11a6 6 0 0 0 12 0c0-6-5-8-6-11z"/><path d="M12 9c-1 2-3 3-3 6a3 3 0 0 0 6 0c0-3-2-4-3-6z"/></svg>';
+    const site = el('span', 'r-site');
+    site.append(el('span', 'r-host', o.name), el('span', 'r-crumbs', `${o.clearnet} · onion`));
+    head2.append(badge, site);
+    const title = el('a', 'r-title', o.name);
+    title.href = o.url;
+    item.append(head2, title);
+    item.append(el('p', 'r-snippet', o.about));
+    list.append(item);
+  }
+  box.append(list);
+  return box;
+}
+
 function renderAbout(about) {
   if (!about) { aboutEl.hidden = true; return; }
   aboutEl.replaceChildren();
@@ -197,6 +225,7 @@ async function run() {
 
   const parts = [];
   if (data.local?.length) parts.push(localBlock(data.local));
+  if (data.onions?.length) parts.push(onionBlock(data.onions));
   if (data.results.length) {
     parts.push(el('h2', 'section-label', 'Web'));
     const list = el('div', 'r-list');

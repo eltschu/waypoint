@@ -6,6 +6,7 @@
 // Results are cached for a few minutes so Back/Forward and paging are instant.
 
 const { net } = require('electron');
+const { matchOnions } = require('./onion-sites');
 
 const WEB_URL = 'https://html.duckduckgo.com/html/';
 const WIKI_API = 'https://en.wikipedia.org/w/api.php';
@@ -148,6 +149,7 @@ async function search(query, page = 1, local = () => []) {
     error: web.status === 'rejected' ? String(web.reason?.message || web.reason) : null,
     about: wiki.status === 'fulfilled' ? wiki.value : null,
     local: p === 1 ? local(q).slice(0, 4) : [],
+    onions: p === 1 ? matchOnions(q) : [],
     ms: Date.now() - started,
   };
   if (!data.error) cache.set(key, { time: Date.now(), data });

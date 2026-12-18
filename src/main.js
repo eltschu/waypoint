@@ -1057,7 +1057,9 @@ function wireTab(t) {
 
   // Links that open a new window (target=_blank, window.open, middle-click) become tabs.
   // The new page is created by Chromium so it keeps its opener (needed by sign-in popups).
-  wc.setWindowOpenHandler(({ url, disposition }) => ({
+  wc.setWindowOpenHandler(({ url, disposition }) => {
+    if (privacy.isOnion(url) && !(t.private && store.tor)) { openOnion(url); return { action: 'deny' }; }
+    return {
     action: 'allow',
     createWindow: (options) => createTab(url, {
       adopt: options.webContents,
@@ -1065,7 +1067,8 @@ function wireTab(t) {
       activate: disposition !== 'background-tab',
       index: order.indexOf(t.id) + 1,
     }).wc,
-  }));
+    };
+  });
 
   // The logo loader covers a page from the start of a navigation to a new document until
   // that document is ready (not for Waypoint's own pages, which load instantly).
@@ -1082,6 +1085,14 @@ function wireTab(t) {
     if (!details.isMainFrame || details.isSameDocument) return;
     t.darkCss = null;
     t.blocked = null;
+  });
+  // A link to a .onion site (e.g. from search) can't load without Tor. Catch the click and
+  // reopen it in a Tor tab, unless this tab is already a private Tor tab.
+  wc.on('will-navigate', (e, url) => {
+    if (privacy.isOnion(url) && !(t.private && store.tor)) {
+      e.preventDefault();
+      openOnion(url);
+    }
   });
   wc.on('dom-ready', () => { applyDarkWeb(t).finally(ready); });
   wc.on('focus', () => { if (t.id !== activeId && splitShowing() && split.ids.includes(t.id)) activateTab(t.id, { focus: false }); });
@@ -3253,6 +3264,24 @@ async function runSmokeTest(outDir) {
     })`);
     step('search');
     await capture('6-search');
+
+    // Onion sites are searchable by keyword and show a curated Tor section.
+    const onionTab = createTab(SEARCH_URL + encodeURIComponent('bbc news'));
+    await settle();
+    await wait(2500);
+    report.onionSearch = {
+      directMatch: require('./onion-sites').matchOnions('bbc news').map((o) => o.name),
+      section: await onionTab.wc.executeJavaScript(`({
+        shown: document.querySelectorAll('.onions .r.onion').length,
+        names: [...document.querySelectorAll('.onions .r-host')].map((e) => e.textContent),
+        tag: document.querySelector('.onion-tag')?.textContent || null,
+        firstIsOnion: /\\.onion\\//.test(document.querySelector('.onions .r-title')?.href || ''),
+      })`).catch((e) => String(e)),
+    };
+    await capture('6b-onion-search');
+    closeTab(onionTab.id);
+    await settle();
+
     const searchTab = activeTab();
     const navs = [];
     searchTab.wc.on('did-start-navigation', (d) => { if (d.isMainFrame) navs.push(d.url); });

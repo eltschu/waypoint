@@ -918,3 +918,32 @@ a.ghost, a.primary { display: inline-flex; align-items: center; flex: none; text
   .pw-secret { order: 3; width: auto; flex: 1; }
   .pw-actions { order: 4; width: 100%; justify-content: flex-start; }
 }
+
+/* ---------- Onion sites section (curated Tor services) ---------- */
+.onions { margin-bottom: 6px; }
+.onions .section-label { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.onion-tag {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fff;
+  background: linear-gradient(135deg, #7b3fe4, #5a2fb0);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.onion-note { margin: 0 0 14px; color: var(--muted); font-size: 13px; max-width: 70ch; }
+.onions .r-list { gap: 18px; }
+.onion-ico {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: #a06bff;
+  background: color-mix(in srgb, #7b3fe4 16%, var(--card));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+.onion-ico svg { width: 17px; height: 17px; }
+.r.onion .r-title { color: var(--accent); }
