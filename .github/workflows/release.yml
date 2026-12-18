@@ -26,7 +26,33 @@ jobs:
         run: node scripts/fetch-tor.js
         env:
           TOR_REQUIRE_GPG: '1'
+      # Signs every download with Azure Trusted Signing once the repo has these set
+      # (Settings > Secrets and variables > Actions). Without them the build is unsigned.
+      #   Variables: AZURE_SIGN_ENDPOINT (e.g. https://eus.codesigning.azure.net),
+      #              AZURE_SIGN_ACCOUNT, AZURE_SIGN_PROFILE, AZURE_SIGN_PUBLISHER
+      #   Secrets:   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
       - name: Build and publish
-        run: npx electron-builder --win --publish always
+        shell: bash
+        run: |
+          args=(--win --publish always)
+          if [ -n "$AZURE_CLIENT_SECRET" ] && [ -n "$AZURE_SIGN_ACCOUNT" ]; then
+            echo "Signing with Azure Trusted Signing ($AZURE_SIGN_PUBLISHER)."
+            args+=(
+              "-c.win.azureSignOptions.endpoint=$AZURE_SIGN_ENDPOINT"
+              "-c.win.azureSignOptions.codeSigningAccountName=$AZURE_SIGN_ACCOUNT"
+              "-c.win.azureSignOptions.certificateProfileName=$AZURE_SIGN_PROFILE"
+              "-c.win.azureSignOptions.publisherName=$AZURE_SIGN_PUBLISHER"
+            )
+          else
+            echo "::warning::No signing set up: Windows will show SmartScreen for these downloads."
+          fi
+          npx electron-builder "${args[@]}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGN_ENDPOINT: ${{ vars.AZURE_SIGN_ENDPOINT }}
+          AZURE_SIGN_ACCOUNT: ${{ vars.AZURE_SIGN_ACCOUNT }}
+          AZURE_SIGN_PROFILE: ${{ vars.AZURE_SIGN_PROFILE }}
+          AZURE_SIGN_PUBLISHER: ${{ vars.AZURE_SIGN_PUBLISHER }}
