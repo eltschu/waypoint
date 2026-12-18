@@ -47,6 +47,24 @@ if (SMOKE_DIR) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'wa
 const PORTABLE_DIR = process.env.PORTABLE_EXECUTABLE_DIR || '';
 if (PORTABLE_DIR && !process.env.WAYPOINT_SMOKE) app.setPath('userData', path.join(PORTABLE_DIR, 'Waypoint Data'));
 
+// Keep a stray error from an async handler from popping Electron's scary "A JavaScript error
+// occurred in the main process" dialog or taking the whole browser down. We log it so it can
+// be found later (Menu › Help, or waypoint://error logs) and show a small toast instead.
+function errorLogPath() {
+  const dir = path.join(app.getPath('userData'), 'logs');
+  try { fs.mkdirSync(dir, { recursive: true }); } catch { /* ignore */ }
+  return path.join(dir, 'errors.log');
+}
+function logError(where, err) {
+  const msg = err && err.stack ? err.stack : String(err);
+  const line = `[${new Date().toISOString()}] ${where}: ${msg}\n`;
+  try { fs.appendFileSync(errorLogPath(), line); } catch { /* disk full or read-only */ }
+  try { process.stderr.write(line); } catch { /* ignore */ }
+  try { if (typeof sendUI === 'function') sendUI('toast', { text: 'Something went wrong, but Waypoint kept going. Details are in the error log (Help menu).' }); } catch { /* UI not ready */ }
+}
+process.on('uncaughtException', (err) => logError('uncaughtException', err));
+process.on('unhandledRejection', (reason) => logError('unhandledRejection', reason));
+
 const firstInstance = app.requestSingleInstanceLock();
 if (!firstInstance) app.quit();
 
@@ -2006,6 +2024,7 @@ function showAppMenu() {
     { label: 'Full screen', accelerator: 'F11', type: 'checkbox', checked: win.isFullScreen(), click: toggleFullScreen },
     { type: 'separator' },
     { label: 'Developer tools', accelerator: 'F12', enabled: !!t, click: toggleDevTools },
+    { label: 'Open error log', enabled: fs.existsSync(errorLogPath()), click: () => shell.openPath(errorLogPath()) },
     { label: 'Clear browsing data…', click: clearBrowsingData },
     { type: 'separator' },
     { label: 'Settings', accelerator: 'Ctrl+,', click: openSettings },
