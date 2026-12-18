@@ -6,7 +6,7 @@
 // Results are cached for a few minutes so Back/Forward and paging are instant.
 
 const { net } = require('electron');
-const { matchOnions } = require('./onion-sites');
+const { matchOnions, allOnions } = require('./onion-sites');
 
 const WEB_URL = 'https://html.duckduckgo.com/html/';
 const WIKI_API = 'https://en.wikipedia.org/w/api.php';
@@ -127,9 +127,15 @@ async function fetchWiki(query) {
  * Never throws: failures are reported in the `error` field so the page can still show
  * whatever did load.
  */
-async function search(query, page = 1, local = () => []) {
+async function search(query, page = 1, local = () => [], opts = {}) {
   const q = String(query || '').trim().slice(0, 500);
   const p = Math.max(1, Math.min(20, Number(page) || 1));
+
+  // Onion-only mode: just the Tor directory, no web search. Empty query browses all of it.
+  if (opts.onion) {
+    return { query: q, page: 1, onionOnly: true, results: [], hasMore: false,
+      onions: allOnions(q), local: [] };
+  }
   if (!q) return { query: q, page: p, results: [], hasMore: false };
 
   const key = `${q}|${p}`;

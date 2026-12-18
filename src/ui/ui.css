@@ -798,3 +798,24 @@ body.overlay.split .split-pane { box-shadow: none; }
 .private-chip .ico svg { width: 15px; height: 15px; }
 .private-chip.tor { background: #59316b; color: #fff; }
 .private-chip.warn { background: #b3261e; color: #fff; }
+
+/* Small transient status message (e.g. new Tor identity) */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translate(-50%, 12px);
+  max-width: 440px;
+  padding: 11px 18px;
+  border-radius: 12px;
+  background: var(--cut);
+  color: var(--cut-ink);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.16);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 50;
+  transition: opacity 0.22s ease, transform 0.28s var(--spring);
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }

@@ -160,7 +160,22 @@ const handlers = {
     else downloads.set(d.id, d);
     renderDownloads();
   },
+  toast: ({ text }) => showToast(text),
 };
+
+let toastTimer = null;
+function showToast(text) {
+  const t = $('#toast');
+  if (!t || !text) return;
+  t.textContent = text;
+  t.hidden = false;
+  requestAnimationFrame(() => t.classList.add('show'));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    t.classList.remove('show');
+    setTimeout(() => { t.hidden = true; }, 250);
+  }, 3200);
+}
 api.onEvent((name, data) => handlers[name]?.(data));
 
 function render() {
@@ -761,6 +776,8 @@ function paletteActions() {
     a('Passwords', 'key', () => api.send('passwords'), { words: 'password manager logins saved keys vault' }),
     web && a('Saved passwords for this site', 'key', () => api.send('passwordMenu'), { words: 'login fill password' }),
     a('New Tor tab', 'onion', () => api.send('torTab'), { words: 'onion dark web anonymous private ip' }),
+    a('Browse onion sites', 'onion', () => api.send('navigate', 'waypoint://search/?onion=1'), { words: 'onion dark web tor directory sites list search' }),
+    state.nav?.tor && state.nav.tor !== 'off' && a('New Tor identity', 'onion', () => api.send('newTorIdentity'), { words: 'tor new identity circuit refresh relay exit ip change' }),
     a('New private tab', 'mask', () => api.send('newPrivateTab'), { keys: 'Ctrl+Shift+N', words: 'incognito private secret hidden' }),
     a(state.nav?.tor && state.nav.tor !== 'off' ? 'Turn off Tor for private tabs' : 'Tor for private tabs', 'onion', () => api.send('toggleTor'), { words: 'onion dark web anonymous ip hide' }),
     a(s.maxPrivacy ? 'Turn off maximum privacy' : 'Maximum privacy', 'shield', () => api.send('setSetting', { maxPrivacy: !s.maxPrivacy }), { words: 'privacy cookies tracking https strict' }),

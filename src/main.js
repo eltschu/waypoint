@@ -636,11 +636,16 @@ async function startOwnTor() {
   if (!exe) return 0;
   const root = path.dirname(path.dirname(exe));
   const port = await freePort();
+  const controlPort = await freePort();
   const dataDir = path.join(app.getPath('userData'), 'tor');
   fs.mkdirSync(dataDir, { recursive: true });
   const { spawn } = require('node:child_process');
   const proc = spawn(exe, [
     '--SocksPort', `127.0.0.1:${port}`,
+    // A control port, authenticated by a cookie file only this PC can read, lets Waypoint ask
+    // Tor for a fresh circuit ("new identity") without restarting it.
+    '--ControlPort', `127.0.0.1:${controlPort}`,
+    '--CookieAuthentication', '1',
     '--DataDirectory', dataDir,
     '--GeoIPFile', path.join(root, 'data', 'geoip'),
     '--GeoIPv6File', path.join(root, 'data', 'geoip6'),
@@ -651,6 +656,8 @@ async function startOwnTor() {
   ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   ownTor.proc = proc;
   ownTor.port = port;
+  ownTor.controlPort = controlPort;
+  ownTor.dataDir = dataDir;
   ownTor.progress = 0;
   const listening = new Promise((resolve) => {
     const timer = setTimeout(() => resolve(false), 20000);
@@ -683,10 +690,46 @@ function stopOwnTor() {
   const p = ownTor.proc;
   ownTor.proc = null;
   ownTor.port = 0;
+  ownTor.controlPort = 0;
   ownTor.progress = 0;
   if (p && p.exitCode == null) p.kill();
 }
 app.on('will-quit', stopOwnTor);
+
+// Ask Tor for a brand-new circuit over the control port (authenticated by its cookie file),
+// so the next pages come through fresh relays and a new exit IP. Returns true on success.
+function torNewIdentity() {
+  return new Promise((resolve) => {
+    if (!ownTor.proc || !ownTor.controlPort) return resolve(false);
+    let cookie;
+    try { cookie = fs.readFileSync(path.join(ownTor.dataDir, 'control_auth_cookie')).toString('hex'); }
+    catch { return resolve(false); }
+    const sock = require('node:net').connect(ownTor.controlPort, '127.0.0.1');
+    let buf = '';
+    let done = false;
+    const finish = (ok) => { if (done) return; done = true; try { sock.end(); } catch { /* closed */ } resolve(ok); };
+    const timer = setTimeout(() => finish(false), 8000);
+    sock.on('connect', () => sock.write(`AUTHENTICATE ${cookie}\r\n`));
+    sock.on('data', (d) => {
+      buf += d.toString();
+      if (/^5\d\d/.test(buf)) { clearTimeout(timer); return finish(false); } // auth or command error
+      if (!buf.includes('SIGNAL')) {
+        if (/^250/.test(buf)) { buf = 'SIGNAL'; sock.write('SIGNAL NEWNYM\r\n'); }
+      } else if (/250\s*OK\s*$/m.test(buf)) {
+        clearTimeout(timer); finish(true);
+      }
+    });
+    sock.on('error', () => { clearTimeout(timer); finish(false); });
+    sock.on('close', () => { clearTimeout(timer); finish(done); });
+  });
+}
+
+async function newTorIdentity() {
+  if (!(store.tor && torState.own && ownTor.proc)) return false;
+  const ok = await torNewIdentity();
+  if (ok && privateSes) await privateSes.closeAllConnections(); // drop old circuits' connections
+  return ok;
+}
 
 async function applyTor() {
   const ses = privateSes;
@@ -1194,9 +1237,13 @@ function openFind() {
 }
 
 function openUrl(input, where = 'current') {
-  const url = toUrl(input);
+  let url = toUrl(input);
   if (!url) return;
   const cur = activeTab();
+  // Searching from a Tor tab looks through onion sites instead of the web.
+  if (cur && cur.private && store.tor && url.startsWith(SEARCH_URL) && !/[?&]onion=/.test(url)) {
+    url += '&onion=1';
+  }
   if (privacy.isOnion(url) && !(cur && cur.private && store.tor)) return void openOnion(url);
   if (cur && cur.private && where !== 'current') return void newPrivateTab(url);
   if (where === 'background') return void createTab(url, { activate: false, index: order.indexOf(activeId) + 1 });
@@ -2245,6 +2292,13 @@ const commands = {
   newPrivateTab: () => newPrivateTab(),
   toggleTor: () => setTor(!store.tor),
   torTab: async () => { if (!store.tor) await setTor(true); newPrivateTab(); },
+  newTorIdentity: async () => {
+    if (!(store.tor && torState.own)) { sendUI('toast', { text: 'Turn on Tor first to get a new identity.' }); return; }
+    sendUI('toast', { text: 'Getting a new Tor circuit…' });
+    const ok = await newTorIdentity();
+    sendUI('toast', { text: ok ? 'New Tor identity: your next pages use fresh relays.' : 'Couldn’t get a new Tor circuit.' });
+    if (ok) { const t = activeTab(); if (t && t.private) t.wc.reload(); }
+  },
   installUpdate: () => installUpdate(),
   splitWith: (id) => splitWith(id),
   sleepOthers: () => sleepIdleTabs(true),
@@ -2423,7 +2477,8 @@ async function handleInternal(request) {
   }
   if (u.hostname === 'settings' && u.pathname !== '/' && !u.pathname.includes('.')) return handleSettingsPost(u, request);
   if (u.hostname === 'search' && u.pathname === '/results.json') {
-    const results = await webSearch(u.searchParams.get('q'), u.searchParams.get('page'), (q) => suggest(q).items);
+    const onion = u.searchParams.get('onion') === '1';
+    const results = await webSearch(u.searchParams.get('q'), u.searchParams.get('page'), (q) => suggest(q).items, { onion });
     return Response.json(results);
   }
   if (u.hostname === 'history' && u.pathname === '/clear') {
@@ -3281,6 +3336,21 @@ async function runSmokeTest(outDir) {
     await capture('6b-onion-search');
     closeTab(onionTab.id);
     await settle();
+
+    // Onion-only browse mode: the whole directory, grouped, no web results.
+    const onionOnlyTab = createTab(`${SEARCH_URL}&onion=1`);
+    await settle();
+    await wait(1500);
+    report.onionOnly = await onionOnlyTab.wc.executeJavaScript(`({
+      toggleOn: document.getElementById('onion-toggle')?.classList.contains('on'),
+      count: document.querySelectorAll('.onions .r.onion').length,
+      categories: [...document.querySelectorAll('.onion-cat')].map((e) => e.textContent),
+      noWeb: !document.querySelector('.section-label')?.textContent.includes('Web'),
+    })`).catch((e) => String(e));
+    await capture('6c-onion-only');
+    closeTab(onionOnlyTab.id);
+    await settle();
+    report.torIdentity = { hasControlFn: typeof torNewIdentity === 'function', hasCmd: typeof commands.newTorIdentity === 'function' };
 
     const searchTab = activeTab();
     const navs = [];

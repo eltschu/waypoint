@@ -1,6 +1,8 @@
 'use strict';
 
-const query = (new URLSearchParams(location.search).get('q') || '').trim();
+const params = new URLSearchParams(location.search);
+const query = (params.get('q') || '').trim();
+const onionMode = params.get('onion') === '1';
 const resultsEl = document.getElementById('results');
 const aboutEl = document.getElementById('about');
 const input = document.getElementById('sq');
@@ -100,31 +102,49 @@ function localBlock(items) {
   return box;
 }
 
-function onionBlock(items) {
+function onionItem(o) {
+  const item = el('article', 'r onion');
+  const head2 = el('a', 'r-head');
+  head2.href = o.url;
+  head2.title = o.url;
+  const badge = el('span', 'onion-ico');
+  badge.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3c-1 3-6 5-6 11a6 6 0 0 0 12 0c0-6-5-8-6-11z"/><path d="M12 9c-1 2-3 3-3 6a3 3 0 0 0 6 0c0-3-2-4-3-6z"/></svg>';
+  const site = el('span', 'r-site');
+  site.append(el('span', 'r-host', o.name), el('span', 'r-crumbs', `${o.clearnet} · onion`));
+  head2.append(badge, site);
+  const title = el('a', 'r-title', o.name);
+  title.href = o.url;
+  item.append(head2, title);
+  item.append(el('p', 'r-snippet', o.about));
+  return item;
+}
+
+function onionBlock(items, full) {
   const box = el('section', 'onions');
-  const head = el('h2', 'section-label', 'Onion sites');
+  const head = el('h2', 'section-label', full ? 'Onion sites on Tor' : 'Onion sites');
   head.append(el('span', 'onion-tag', 'Tor'));
   box.append(head);
-  const note = el('p', 'onion-note', 'Well-known services on the Tor network. They open in a Tor tab, so sites can’t see your IP address.');
+  const note = el('p', 'onion-note', full
+    ? 'Well-known, verified services on the Tor network. They open in a Tor tab, so sites can’t see your IP address. These are curated — Waypoint doesn’t crawl the dark web.'
+    : 'Well-known services on the Tor network. They open in a Tor tab, so sites can’t see your IP address.');
   box.append(note);
-  const list = el('div', 'r-list');
-  for (const o of items) {
-    const item = el('article', 'r onion');
-    const head2 = el('a', 'r-head');
-    head2.href = o.url;
-    head2.title = o.url;
-    const badge = el('span', 'onion-ico');
-    badge.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3c-1 3-6 5-6 11a6 6 0 0 0 12 0c0-6-5-8-6-11z"/><path d="M12 9c-1 2-3 3-3 6a3 3 0 0 0 6 0c0-3-2-4-3-6z"/></svg>';
-    const site = el('span', 'r-site');
-    site.append(el('span', 'r-host', o.name), el('span', 'r-crumbs', `${o.clearnet} · onion`));
-    head2.append(badge, site);
-    const title = el('a', 'r-title', o.name);
-    title.href = o.url;
-    item.append(head2, title);
-    item.append(el('p', 'r-snippet', o.about));
-    list.append(item);
+  if (full) {
+    let lastCat = null;
+    let list = null;
+    for (const o of items) {
+      if (o.category !== lastCat) {
+        lastCat = o.category;
+        box.append(el('h3', 'onion-cat', o.category || 'Other'));
+        list = el('div', 'r-list');
+        box.append(list);
+      }
+      list.append(onionItem(o));
+    }
+  } else {
+    const list = el('div', 'r-list');
+    for (const o of items) list.append(onionItem(o));
+    box.append(list);
   }
-  box.append(list);
   return box;
 }
 
@@ -167,7 +187,9 @@ function notice(title, detail) {
 }
 
 async function load(p) {
-  const response = await fetch(`results.json?${new URLSearchParams({ q: query, page: String(p) })}`);
+  const qs = new URLSearchParams({ q: query, page: String(p) });
+  if (onionMode) qs.set('onion', '1');
+  const response = await fetch(`results.json?${qs}`);
   if (!response.ok) throw new Error(`Search failed (${response.status})`);
   return response.json();
 }
@@ -206,6 +228,29 @@ function moreButton(hasMore) {
 async function run() {
   input.value = query;
   clearBtn.hidden = !query;
+  input.setAttribute('aria-label', onionMode ? 'Search onion sites' : 'Search the web');
+  input.placeholder = onionMode ? 'Search onion sites on Tor…' : '';
+
+  // Onion-only: show the Tor directory, no web results. An empty query browses the whole list.
+  if (onionMode) {
+    document.title = query ? `${query} - Onion sites` : 'Onion sites';
+    resultsEl.replaceChildren(skeleton());
+    let data;
+    try { data = await load(1); } catch (err) {
+      resultsEl.replaceChildren(notice('Couldn’t load onion sites', String(err.message || err)));
+      return;
+    }
+    if (data.onions?.length) {
+      resultsEl.replaceChildren(onionBlock(data.onions, true));
+    } else {
+      resultsEl.replaceChildren(notice(`No onion sites match “${query}”`,
+        'Try a broader word like news, email, search or privacy — or clear the box to see them all.'));
+    }
+    if (!query) input.focus();
+    renderAbout(null);
+    return;
+  }
+
   if (!query) {
     document.title = 'Waypoint Search';
     resultsEl.append(notice('Search the web', 'Type something in the box above or the address bar.'));
@@ -246,11 +291,26 @@ async function run() {
   renderAbout(data.about);
 }
 
+function go(value, onion) {
+  const qs = new URLSearchParams();
+  if (value) qs.set('q', value);
+  if (onion) qs.set('onion', '1');
+  location.href = `?${qs}`;
+}
+
 document.getElementById('search-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const value = input.value.trim();
-  if (value && value !== query) location.href = `?${new URLSearchParams({ q: value })}`;
+  if (value !== query) go(value, onionMode);
+  else if (onionMode) run(); // re-filter the directory without a full reload
 });
+
+const onionToggle = document.getElementById('onion-toggle');
+onionToggle.classList.toggle('on', onionMode);
+onionToggle.setAttribute('aria-checked', String(onionMode));
+onionToggle.querySelector('.onion-toggle-ico').innerHTML =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3c-1 3-6 5-6 11a6 6 0 0 0 12 0c0-6-5-8-6-11z"/><path d="M12 9c-1 2-3 3-3 6a3 3 0 0 0 6 0c0-3-2-4-3-6z"/></svg>';
+onionToggle.addEventListener('click', () => go(input.value.trim(), !onionMode));
 input.addEventListener('input', () => { clearBtn.hidden = !input.value; });
 clearBtn.addEventListener('click', () => { input.value = ''; clearBtn.hidden = true; input.focus(); });
 document.addEventListener('keydown', (e) => {
