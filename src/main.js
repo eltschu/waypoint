@@ -2356,6 +2356,13 @@ async function handleSettingsPost(u, request) {
       pushState();
       return Response.json(result);
     }
+    if (u.pathname === '/unimport') {
+      const result = importer.undoImport(store, String(body.id || ''));
+      for (const t of tabs.values()) if (t.historyEntry && !store.history.includes(t.historyEntry)) t.historyEntry = null;
+      saveSoon();
+      pushState();
+      return Response.json(result);
+    }
     if (u.pathname === '/update') {
       if (body.action === 'check') checkForUpdates();
       if (body.action === 'install') installUpdate();

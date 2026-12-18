@@ -90,7 +90,7 @@ function readHistory(dir, browser, limit = 5000) {
 }
 
 /** Adds what's new to the store (in place) and says how much was added. */
-function mergeInto(store, { bookmarks = [], history = [] }, maxHistory) {
+function mergeInto(store, { bookmarks = [], history = [] }, maxHistory, from = '') {
   const now = Date.now();
   const have = new Set(store.bookmarks.map((b) => b.url));
   let addedBookmarks = 0;
@@ -98,7 +98,7 @@ function mergeInto(store, { bookmarks = [], history = [] }, maxHistory) {
     if (have.has(b.url)) continue;
     have.add(b.url);
     // Stamped with the import time, so sync treats them as newer than an old removal.
-    store.bookmarks.push({ url: b.url, title: b.title, favicon: null, added: now });
+    store.bookmarks.push({ url: b.url, title: b.title, favicon: null, added: now, ...(from && { imported: from }) });
     if (store.removedBookmarks) delete store.removedBookmarks[b.url];
     addedBookmarks += 1;
   }
@@ -108,7 +108,7 @@ function mergeInto(store, { bookmarks = [], history = [] }, maxHistory) {
     const k = `${h.url}|${h.time}`;
     if (seen.has(k)) continue;
     seen.add(k);
-    store.history.push(h);
+    store.history.push(from ? { ...h, imported: from } : h);
     addedHistory += 1;
   }
   store.history.sort((a, b) => (a.time || 0) - (b.time || 0));
@@ -128,7 +128,35 @@ function importProfile(store, id, { bookmarks = true, history = true } = {}, max
   }
   const data = { bookmarks: bookmarks ? readBookmarks(p.dir) : [], history: visits };
   if (historyError && !bookmarks) throw new Error(historyError);
-  return { from: p.label, historyError, ...mergeInto(store, data, maxHistory) };
+  return { from: p.label, historyError, ...mergeInto(store, data, maxHistory, p.id) };
 }
 
-module.exports = { findProfiles, readBookmarks, readHistory, mergeInto, importProfile, fromWebKit };
+/**
+ * Takes back what was imported from one profile. Imports from now on are tagged; for older
+ * ones, bookmarks count as imported when they share their exact "added" time (one import
+ * run) with other bookmarks that are also in that browser, and history when the same visit
+ * (address and time to the millisecond) is in that browser's history.
+ */
+function undoImport(store, id, base) {
+  const p = findProfiles(base).find((x) => x.id === id);
+  let sourceUrls = new Set();
+  let sourceVisits = new Set();
+  let historyError = '';
+  if (p) {
+    try { sourceUrls = new Set(readBookmarks(p.dir).map((b) => b.url)); } catch { /* tagged ones only */ }
+    try { sourceVisits = new Set(readHistory(p.dir, p.browser).map((h) => `${h.url}|${h.time}`)); } catch (err) { historyError = err.message; }
+  }
+  const batch = new Map(); // added time -> how many bookmarks from the source share it
+  for (const b of store.bookmarks) if (!b.imported && sourceUrls.has(b.url)) batch.set(b.added, (batch.get(b.added) || 0) + 1);
+  const isImported = (b) => b.imported === id || (!b.imported && sourceUrls.has(b.url) && batch.get(b.added) >= 3);
+  const goneBookmarks = store.bookmarks.filter(isImported);
+  store.bookmarks = store.bookmarks.filter((b) => !isImported(b));
+  const now = Date.now();
+  store.removedBookmarks = store.removedBookmarks || {};
+  for (const b of goneBookmarks) store.removedBookmarks[b.url] = now; // so sync doesn't bring them back
+  const before = store.history.length;
+  store.history = store.history.filter((h) => !(h.imported === id || (!h.imported && sourceVisits.has(`${h.url}|${h.time}`))));
+  return { from: p ? p.label : id, bookmarks: goneBookmarks.length, history: before - store.history.length, historyError };
+}
+
+module.exports = { undoImport, findProfiles, readBookmarks, readHistory, mergeInto, importProfile, fromWebKit };

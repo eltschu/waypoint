@@ -353,6 +353,33 @@ $('#import-run').addEventListener('click', async () => {
   }
 });
 
+$('#import-undo').addEventListener('click', async () => {
+  const undo = $('#import-undo');
+  const result = $('#import-result');
+  const source = $('#import-source');
+  const label = source.selectedOptions[0]?.textContent || 'that browser';
+  if (!confirm(`Remove the bookmarks and history Waypoint imported from ${label}? Bookmarks and history you made in Waypoint stay.`)) return;
+  undo.disabled = true;
+  result.classList.remove('bad');
+  result.textContent = 'Removing…';
+  try {
+    const r = await post('unimport', { id: source.value });
+    const n = r.bookmarks + r.history;
+    result.textContent = n
+      ? `Removed ${r.bookmarks.toLocaleString()} bookmark${r.bookmarks === 1 ? '' : 's'} and ${r.history.toLocaleString()} history entr${r.history === 1 ? 'y' : 'ies'} imported from ${r.from}.`
+      : `Nothing imported from ${r.from} was found.`;
+    if (r.historyError) {
+      result.textContent += ` Some history may be left: ${r.historyError}`;
+      result.classList.add('bad');
+    }
+  } catch (err) {
+    result.classList.add('bad');
+    result.textContent = err.message;
+  } finally {
+    undo.disabled = false;
+  }
+});
+
 setInterval(async () => {
   if (!data.tor?.on || data.tor.status !== 'starting') return;
   const d = await fetch('data.json').then((r) => r.json()).catch(() => null);
