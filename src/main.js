@@ -27,6 +27,9 @@ const SEARCH_URL = 'waypoint://search/?q=';
 const NEWTAB_URL = 'waypoint://newtab/';
 const HISTORY_URL = 'waypoint://history/';
 const ERROR_URL = 'waypoint://error/';
+// Load failures that can simply mean "Tor hasn't finished connecting yet": connection and
+// proxy errors, timeouts, empty responses, and onion lookups that couldn't resolve.
+const TOR_NOT_READY = new Set([-2, -7, -15, -21, -101, -102, -105, -106, -109, -118, -130, -131, -324]);
 const SETTINGS_URL = 'waypoint://settings/';
 const PASSWORDS_URL = 'waypoint://passwords/';
 const CLAUDE_URL = 'https://claude.ai/new';
@@ -642,9 +645,29 @@ function freePort() {
   });
 }
 
+// Tabs that opened before Tor finished connecting wait on this instead of failing.
+let torReadyWaiters = [];
+function whenTorReady(timeoutMs = 120000) {
+  if (!store.tor) return Promise.resolve(false);
+  if (torState.status === 'on') return Promise.resolve(true);
+  if (torState.status === 'missing' || torState.status === 'off') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const w = { resolve };
+    w.timer = setTimeout(() => { torReadyWaiters = torReadyWaiters.filter((x) => x !== w); resolve(false); }, timeoutMs);
+    torReadyWaiters.push(w);
+  });
+}
+function settleTorReady(ok) {
+  const ws = torReadyWaiters;
+  torReadyWaiters = [];
+  for (const w of ws) { clearTimeout(w.timer); w.resolve(ok); }
+}
+
 function updateOwnTorState() {
   if (!torState.own) return;
+  const wasReady = torState.status === 'on';
   torState = { ...torState, status: ownTor.progress >= 100 ? 'on' : 'starting', progress: ownTor.progress };
+  if (!wasReady && torState.status === 'on') settleTorReady(true); // bootstrap just finished
   pushState();
 }
 
@@ -699,6 +722,7 @@ async function startOwnTor() {
     ownTor.port = 0;
     ownTor.progress = 0;
     if (store.tor && torState.own) { torState = { ...torState, status: 'missing' }; pushState(); }
+    settleTorReady(false); // Tor died: stop anything waiting for it
   });
   if (!(await listening)) { stopOwnTor(); return 0; }
   return port;
@@ -710,6 +734,7 @@ function stopOwnTor() {
   ownTor.port = 0;
   ownTor.controlPort = 0;
   ownTor.progress = 0;
+  settleTorReady(false);
   if (p && p.exitCode == null) p.kill();
 }
 app.on('will-quit', stopOwnTor);
@@ -754,6 +779,7 @@ async function applyTor() {
   if (!store.tor) {
     stopOwnTor();
     torState = { status: 'off', port: 0 };
+    settleTorReady(false);
     if (ses) { await ses.setProxy({ mode: 'direct' }); await ses.closeAllConnections(); }
     pushState();
     return torState;
@@ -773,6 +799,8 @@ async function applyTor() {
   torState = own
     ? { status: ownTor.progress >= 100 ? 'on' : 'starting', port, own: true, progress: ownTor.progress }
     : { status: port ? 'on' : 'missing', port, own: false, progress: port ? 100 : 0 };
+  if (torState.status === 'on') settleTorReady(true);
+  else if (torState.status === 'missing') settleTorReady(false);
   pushState();
   return torState;
 }
@@ -1205,6 +1233,23 @@ function wireTab(t) {
     if (t.sleeping) return;
     if (!isMainFrame || code === -3 || url.startsWith(ERROR_URL)) return; // -3: aborted
     if (httpsFallback(t, url)) return;
+    // A Tor tab that failed only because Tor hadn't finished connecting: wait for Tor, then
+    // load the page itself instead of making the person retry by hand. Onion lookups are slow.
+    if (t.private && store.tor && torState.status !== 'on' && !t.torWaiting && TOR_NOT_READY.has(code)) {
+      t.torWaiting = true;
+      const target = url;
+      const q = new URLSearchParams({ url: target, code: String(code), desc: description, tor: 'starting' });
+      wc.loadURL(`${ERROR_URL}?${q}`).catch(() => {}); // shows "Tor is still connecting…"
+      whenTorReady().then((ok) => {
+        t.torWaiting = false;
+        if (wc.isDestroyed() || !onErrorPage(t)) return; // person navigated away meanwhile
+        if (ok) { wc.loadURL(target).catch(() => {}); return; }
+        // Tor didn't connect in time — usually the network is blocking Tor.
+        const q2 = new URLSearchParams({ url: target, code: String(code), desc: description, tor: torState.status, torTimeout: '1' });
+        wc.loadURL(`${ERROR_URL}?${q2}`).catch(() => {});
+      });
+      return;
+    }
     const query = new URLSearchParams({ url, code: String(code), desc: description });
     if (t.private && store.tor) query.set('tor', torState.status);
     wc.loadURL(`${ERROR_URL}?${query}`).catch(() => {});

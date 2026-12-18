@@ -16,7 +16,10 @@ let detail = `Something went wrong while loading ${host}.`;
 let danger = false;
 
 const tor = params.get('tor');
-if (tor && tor !== 'on' && (n === -130 || n === -102 || n === -118 || n === -324 || n === -15)) {
+if (params.get('torTimeout')) {
+  headline = 'Tor is taking too long to connect';
+  detail = `Waypoint waited, but its built-in Tor couldn’t finish connecting, so ${host} didn’t load. This usually means the network you’re on is blocking Tor. Try again on a different network, or turn Tor off and on in Settings › Privacy. Reload to keep trying.`;
+} else if (tor && tor !== 'on' && (n === -130 || n === -102 || n === -118 || n === -324 || n === -15)) {
   headline = tor === 'starting' || tor === 'checking' ? 'Tor is still connecting' : 'Tor isn’t running';
   detail = tor === 'starting' || tor === 'checking'
     ? 'Waypoint’s built-in Tor is still connecting to the Tor network. Try again in a few seconds.'
