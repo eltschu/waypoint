@@ -1425,7 +1425,7 @@ function showAccountMenu() {
       { type: 'separator' },
       { label: 'Account & sync settings', click: () => openSettings('account') },
       { label: 'Import from Edge or Chrome…', click: () => openSettings('import') },
-      { label: 'Sign out', click: signOut },
+      { label: 'Sign out', click: () => { try { signOut(); } catch (err) { dialog.showErrorBox('Couldn’t sign out', err.message); } } },
     );
   }
   Menu.buildFromTemplate(items).popup({ window: win });
@@ -1495,8 +1495,25 @@ function signIn(name, passphrase, folder) {
   return { created: !remote, ...accountStatus() };
 }
 
+// Signing out saves everything to the account file, then takes the synced data off this PC:
+// it comes back when you sign in again. If the save fails, nothing is removed.
 function signOut() {
-  if (store.account && syncKey) runSync();
+  if (!store.account) return;
+  let clear = false;
+  if (syncKey) {
+    runSync();
+    if (syncState.status !== 'ok') {
+      throw new Error(`Couldn’t save your data to your account, so you’re still signed in and nothing was removed. ${syncState.message || ''}`.trim());
+    }
+    clear = true;
+  }
+  if (clear) {
+    const what = syncWhat();
+    if (what.bookmarks) { store.bookmarks = []; store.removedBookmarks = {}; }
+    if (what.history) { store.history = []; for (const t of tabs.values()) t.historyEntry = null; }
+    if (what.passwords) { store.passwords = []; store.removedPasswords = {}; }
+    store.devices = [];
+  }
   store.account = null;
   syncKey = null;
   syncState.status = 'off';
@@ -1786,6 +1803,7 @@ async function handlePasswordsRequest(u, request) {
         saveSoon();
         return Response.json({ ok: true });
       case '/import': {
+        if (!store.account) throw new Error('Sign in to your Waypoint account first: imported passwords are kept in your account.');
         const { canceled, filePaths } = await dialog.showOpenDialog(win, {
           title: 'Import passwords from a CSV file',
           properties: ['openFile'],
@@ -2351,12 +2369,14 @@ async function handleSettingsPost(u, request) {
       return Response.json({ tor: { on: !!store.tor, ...torState } });
     }
     if (u.pathname === '/import') {
+      if (!store.account) throw new Error('Sign in to your Waypoint account first: imported data is kept in your account.');
       const result = importer.importProfile(store, String(body.id || ''), { bookmarks: body.bookmarks !== false, history: body.history !== false }, MAX_HISTORY);
       saveSoon();
       pushState();
       return Response.json(result);
     }
     if (u.pathname === '/unimport') {
+      if (!store.account) throw new Error('Sign in to your Waypoint account first.');
       const result = importer.undoImport(store, String(body.id || ''));
       for (const t of tabs.values()) if (t.historyEntry && !store.history.includes(t.historyEntry)) t.historyEntry = null;
       saveSoon();
@@ -3143,6 +3163,8 @@ async function runSmokeTest(outDir) {
       db.close();
       const realLocal = process.env.LOCALAPPDATA;
       process.env.LOCALAPPDATA = fakeLocal;
+      const importSync = fs.mkdtempSync(path.join(os.tmpdir(), 'waypoint-import-sync-'));
+      signIn('import tester', `test-${Math.random().toString(36).slice(2)}`, importSync);
       try {
         createTab(`${SETTINGS_URL}#import`);
         await settle();
@@ -3156,6 +3178,14 @@ async function runSmokeTest(outDir) {
           bookmark: store.bookmarks.some((b) => b.url === 'https://nested.example/'),
           history: store.history.some((h) => h.url === 'https://edge-history.example/' && Math.abs(h.time - (Date.now() - 3600e3)) < 60e3),
         };
+        signOut();
+        report.import.clearedOnSignOut = !store.bookmarks.some((b) => b.url === 'https://nested.example/');
+        report.import.importNeedsAccount = await activeTab().wc.executeJavaScript(`(async () => {
+          document.getElementById('import-result').textContent = '';
+          document.getElementById('import-run').click();
+          for (let i = 0; i < 40 && !document.getElementById('import-result').textContent.includes('Sign in'); i++) await new Promise((r) => setTimeout(r, 100));
+          return document.getElementById('import-result').textContent;
+        })()`);
         await capture('25-import');
         activeTab().wc.executeJavaScript(`location.hash = 'privacy'; document.getElementById('privacy').scrollIntoView()`).catch(() => {});
         await wait(600);
@@ -3165,7 +3195,9 @@ async function runSmokeTest(outDir) {
         closeTab(activeTab().id);
       } finally {
         process.env.LOCALAPPDATA = realLocal;
+        if (store.account) signOut();
         fs.rmSync(fakeLocal, { recursive: true, force: true });
+        fs.rmSync(importSync, { recursive: true, force: true });
       }
     }
 

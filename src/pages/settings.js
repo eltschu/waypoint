@@ -219,9 +219,15 @@ $('#sync-now').addEventListener('click', async () => {
   flashSaved(data.account.status === 'error' ? 'Sync failed' : 'Synced');
 });
 $('#sign-out').addEventListener('click', async () => {
-  data.account = await post('account', { action: 'signout' });
-  renderAccount();
-  flashSaved('Signed out');
+  if (!confirm('Sign out? Your bookmarks, history and passwords are saved to your account and removed from this PC. They come back when you sign in again.')) return;
+  try {
+    data.account = await post('account', { action: 'signout' });
+    renderAccount();
+    flashSaved('Signed out');
+  } catch (err) {
+    $('#account-status').textContent = err.message;
+    $('#account-status').classList.add('bad');
+  }
 });
 
 // Highlight the section in view.
