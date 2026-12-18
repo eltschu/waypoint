@@ -33,7 +33,7 @@ const CLAUDE_URL = 'https://claude.ai/new';
 const PAGES_DIR = path.join(__dirname, 'pages');
 const ASSETS_DIR = path.join(__dirname, 'assets');
 const MAX_HISTORY = 5000;
-const CLAUDE_BUTTON = 64; // the floating button's view, including room for its shadow
+const CLAUDE_BUTTON = 80; // the floating button's view, including room for its glow
 const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
 const SMOKE_DIR = process.env.WAYPOINT_SMOKE || '';
 
@@ -382,8 +382,8 @@ const setRadius = (view, r) => { if (typeof view.setBorderRadius === 'function')
 function claudeButtonRect(r = pageRect()) {
   const left = settings().claudeSide === 'left';
   return {
-    x: left ? r.x + 6 : r.x + r.width - CLAUDE_BUTTON - 6,
-    y: r.y + r.height - CLAUDE_BUTTON - 6,
+    x: left ? r.x - 2 : r.x + r.width - CLAUDE_BUTTON + 2,
+    y: r.y + r.height - CLAUDE_BUTTON + 2,
     width: CLAUDE_BUTTON,
     height: CLAUDE_BUTTON,
   };
@@ -392,9 +392,10 @@ function claudeButtonRect(r = pageRect()) {
 function claudePanelRect(r = pageRect()) {
   const b = claudeButtonRect(r);
   const width = Math.max(280, Math.min(440, r.width - 32));
-  const height = Math.max(240, Math.min(760, b.y - r.y - 12));
+  const top = b.y + 8; // where the old 64px view started: the panel sits just above the button
+  const height = Math.max(240, Math.min(760, top - r.y - 12));
   const left = settings().claudeSide === 'left';
-  return { x: left ? r.x + 16 : r.x + r.width - width - 16, y: b.y - height + 2, width, height };
+  return { x: left ? r.x + 16 : r.x + r.width - width - 16, y: top - height + 2, width, height };
 }
 
 const splitShowing = () => !!split && split.ids.includes(activeId) && !htmlFullscreen;
@@ -2299,7 +2300,7 @@ function pageData(host) {
   if (host === 'settings') {
     return {
       settings: settings(),
-      presets: Object.entries(theme.PRESETS).map(([id, p]) => ({ id, name: p.name, light: p.light.field, dark: p.dark.cut || p.dark.field })),
+      presets: Object.entries(theme.PRESETS).map(([id, p]) => ({ id, name: p.name, light: p.light.field, glow: p.light.glow || p.light.field, dark: p.dark.cut || p.dark.field })),
       wallpapers: theme.WALLPAPERS,
       hasWallpaperFile: !!(store.wallpaperFile && fs.existsSync(store.wallpaperFile)),
       account: accountStatus(),

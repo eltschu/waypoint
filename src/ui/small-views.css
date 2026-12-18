@@ -31,7 +31,9 @@ body.loader.in .mark { animation: arrive 0.35s var(--spring); }
 
 body.claude { display: grid; place-items: center; }
 
+/* A dark orb with a spinning coral ring and a glowing spark. */
 #claude {
+  position: relative;
   width: 48px;
   height: 48px;
   padding: 0;
@@ -39,20 +41,54 @@ body.claude { display: grid; place-items: center; }
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: var(--cut);
+  background: radial-gradient(circle at 35% 28%, #3a2a26 0%, #17110f 70%);
   color: var(--claude);
   cursor: pointer;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.24), 0 1px 3px rgba(0, 0, 0, 0.18);
-  transition: transform 0.35s var(--spring), box-shadow 0.2s, background-color 0.2s;
+  isolation: isolate;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35), 0 0 18px -2px rgba(217, 119, 87, 0.55);
+  transition: transform 0.35s var(--spring), box-shadow 0.25s;
   animation: arrive 0.5s var(--spring) 0.3s both;
 }
-#claude:hover { transform: scale(1.08) rotate(-8deg); box-shadow: 0 9px 22px rgba(0, 0, 0, 0.28), 0 2px 4px rgba(0, 0, 0, 0.18); }
+/* The ring: a conic gradient spinning behind the orb, showing 2px around its edge. */
+#claude::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  z-index: -1;
+  border-radius: 50%;
+  background: conic-gradient(from var(--a, 0deg), #d97757, #ffb38a, #f0e6dc, #d97757 40%, #6b2f1e 60%, #d97757);
+  animation: ring 4s linear infinite;
+}
+/* The orb's face, on top of the ring. */
+#claude::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 28%, #3a2a26 0%, #17110f 72%);
+}
+@property --a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes ring { to { --a: 360deg; } }
+
+#claude:hover {
+  transform: scale(1.1);
+  box-shadow: 0 7px 14px rgba(0, 0, 0, 0.4), 0 0 16px 1px rgba(217, 119, 87, 0.8);
+}
+#claude:hover::before { animation-duration: 1.2s; }
 #claude:active { transform: scale(0.92); }
-#claude:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-#claude svg { grid-area: 1 / 1; width: 24px; height: 24px; transition: transform 0.35s var(--spring), opacity 0.15s; }
-#claude .spark { fill: currentColor; }
-#claude .x { color: var(--cut-ink); opacity: 0; transform: rotate(-90deg) scale(0.5); }
-#claude.open .spark { opacity: 0; transform: rotate(90deg) scale(0.4); }
+#claude:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#claude svg { grid-area: 1 / 1; width: 24px; height: 24px; transition: transform 0.4s var(--spring), opacity 0.15s; }
+#claude .spark {
+  fill: currentColor;
+  filter: drop-shadow(0 0 4px rgba(255, 160, 120, 0.9));
+  animation: twinkle 3.2s ease-in-out infinite;
+}
+#claude:hover .spark { transform: rotate(90deg) scale(1.12); }
+@keyframes twinkle { 50% { filter: drop-shadow(0 0 7px rgba(255, 180, 140, 1)); } }
+#claude .x { color: #f6ede6; opacity: 0; transform: rotate(-90deg) scale(0.5); }
+#claude.open .spark { opacity: 0; transform: rotate(180deg) scale(0.4); animation: none; }
 #claude.open .x { opacity: 1; transform: none; }
+#claude.open::before { animation-duration: 8s; }
 
 body.motion-off *, body.motion-off *::before { animation: none !important; transition: none !important; }

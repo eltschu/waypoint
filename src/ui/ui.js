@@ -94,7 +94,7 @@ function applyLook() {
   const t = state.theme;
   if (t) {
     const root = document.documentElement.style;
-    for (const [k, v] of Object.entries({ field: t.field, 'field-deep': t.fieldDeep, 'field-glow': t.fieldGlow,
+    for (const [k, v] of Object.entries({ field: t.field, 'field-deep': t.fieldDeep, 'field-glow': t.fieldGlow, glow: t.glow || t.fieldGlow,
       ink: t.ink, cut: t.cut, 'cut-ink': t.cutInk, accent: t.accent })) root.setProperty(`--${k}`, v);
     root.setProperty('--top-h', `${state.topHeight}px`);
     document.documentElement.style.colorScheme = t.dark ? 'dark' : 'light';

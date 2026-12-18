@@ -74,10 +74,40 @@ svg { width: 16px; height: 16px; display: block; flex: none; }
 #backdrop {
   position: fixed;
   inset: 0;
+  overflow: hidden;
   background:
     radial-gradient(900px 420px at 12% -12%, var(--field-glow), transparent 70%),
     linear-gradient(180deg, var(--field) 0%, var(--field-deep) 100%);
 }
+/* Two soft blobs of the theme's colours drifting slowly behind everything. */
+#backdrop::before, #backdrop::after {
+  content: "";
+  position: absolute;
+  width: 70vmax;
+  height: 70vmax;
+  border-radius: 50%;
+  filter: blur(60px);
+  opacity: 0.85;
+  pointer-events: none;
+  will-change: transform;
+}
+#backdrop::before {
+  right: -25vmax;
+  bottom: -35vmax;
+  background: radial-gradient(circle, var(--glow, var(--field-glow)) 0%, transparent 65%);
+  animation: drift-a 28s ease-in-out infinite alternate;
+}
+#backdrop::after {
+  left: -30vmax;
+  top: -40vmax;
+  background: radial-gradient(circle, var(--field-glow) 0%, transparent 60%);
+  opacity: 0.6;
+  animation: drift-b 36s ease-in-out infinite alternate;
+}
+@keyframes drift-a { to { transform: translate(-18vmax, -10vmax) scale(1.15); } }
+@keyframes drift-b { to { transform: translate(22vmax, 12vmax) scale(0.9); } }
+body[data-motion="off"] #backdrop::before, body[data-motion="off"] #backdrop::after,
+body[data-motion="subtle"] #backdrop::before, body[data-motion="subtle"] #backdrop::after { animation: none; }
 /* While a dropdown is open this view sits above the page: punch a hole where the page is. */
 body.overlay #backdrop {
   -webkit-mask: linear-gradient(#000 0 0), linear-gradient(#000 0 0) var(--hx) var(--hy) / var(--hw) var(--hh) no-repeat;

@@ -48,6 +48,7 @@ function render() {
       b.setAttribute('role', 'radio');
       b.style.setProperty('--a', p.light);
       b.style.setProperty('--b', p.dark);
+      b.style.setProperty('--g', p.glow);
       b.innerHTML = '<span class="chip"></span>';
       b.append(p.name);
       b.addEventListener('click', () => save({ theme: p.id }));
